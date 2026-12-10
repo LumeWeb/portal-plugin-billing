@@ -2429,7 +2429,7 @@ func TestStripeGateway_ActivateSubscriptionWithPeriodID_SameZeroQuotaPeriodDoesN
 		periodID := uint(200)
 		mockUsers.EXPECT().AccountExists(mock.Anything, TestUserID).Return(true, createTestUser(TestUserID), nil).Once()
 		mockBilling.EXPECT().GetSubscriberBySubscriptionID(mock.Anything, TestSubscriptionID, "stripe").
-			Return(&pluginCore.Subscriber{PricingPlanPeriodID: &periodID}, nil).Once()
+			Return(&pluginCore.Subscriber{PricingPlanPeriodID: &periodID, IsActive: true}, nil).Once()
 		mockBilling.EXPECT().CreateOrUpdateSubscriber(
 			mock.Anything, TestUserID, "stripe", TestCustomerID, TestSubscriptionID, true, mock.Anything,
 		).Return(nil).Maybe()
@@ -2450,6 +2450,66 @@ func TestStripeGateway_ActivateSubscriptionWithPeriodID_SameZeroQuotaPeriodDoesN
 		assert.NoError(tb, err)
 		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
 		mockQuota.AssertNotCalled(tb, "AssignUserToPlan", mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
+func TestStripeGateway_ActivateSubscriptionWithPeriodID_PendingSameZeroQuotaPeriodResets(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		mockQuota, mockUsers, mockBilling, mockPricing := setupMockServices(ctx)
+
+		periodID := uint(200)
+		mockUsers.EXPECT().AccountExists(mock.Anything, TestUserID).Return(true, createTestUser(TestUserID), nil).Once()
+		mockBilling.EXPECT().GetSubscriberBySubscriptionID(mock.Anything, TestSubscriptionID, "stripe").
+			Return(&pluginCore.Subscriber{PricingPlanPeriodID: &periodID, IsActive: false}, nil).Once()
+		mockBilling.EXPECT().CreateOrUpdateSubscriber(
+			mock.Anything, TestUserID, "stripe", TestCustomerID, TestSubscriptionID, true, mock.Anything,
+		).Return(nil).Maybe()
+		mockPricing.EXPECT().GetPricingPlanPeriod(mock.Anything, periodID).Return(&billingModels.PricingPlanPeriod{
+			Model:         gorm.Model{ID: periodID},
+			PricingPlanID: 1,
+			QuotaPlanID:   0,
+		}, nil).Once()
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, TestUserID).Return(nil).Once()
+
+		gw := NewWithConfig(ctx.Logger(), ctx, testConfig(), mockQuota, mockUsers, mockBilling, mockPricing, nil)
+		subscription := &stripe.Subscription{
+			ID:       TestSubscriptionID,
+			Customer: &stripe.Customer{ID: TestCustomerID},
+		}
+
+		err := gw.activateSubscriptionWithPeriodID(ctx, TestUserID, subscription, stripe.Event{}, periodID)
+
+		assert.NoError(tb, err)
+	})
+}
+
+func TestStripeGateway_ActivateSubscriptionWithPeriodID_LookupErrorStillActivates(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		mockQuota, mockUsers, mockBilling, mockPricing := setupMockServices(ctx)
+
+		periodID := uint(200)
+		mockUsers.EXPECT().AccountExists(mock.Anything, TestUserID).Return(true, createTestUser(TestUserID), nil).Once()
+		mockBilling.EXPECT().GetSubscriberBySubscriptionID(mock.Anything, TestSubscriptionID, "stripe").
+			Return(nil, fmt.Errorf("temporary database error")).Once()
+		mockBilling.EXPECT().CreateOrUpdateSubscriber(
+			mock.Anything, TestUserID, "stripe", TestCustomerID, TestSubscriptionID, true, mock.Anything,
+		).Return(nil).Maybe()
+		mockPricing.EXPECT().GetPricingPlanPeriod(mock.Anything, periodID).Return(&billingModels.PricingPlanPeriod{
+			Model:         gorm.Model{ID: periodID},
+			PricingPlanID: 1,
+			QuotaPlanID:   7,
+		}, nil).Once()
+		mockQuota.EXPECT().AssignUserToPlan(mock.Anything, TestUserID, uint(7)).Return(nil).Once()
+
+		gw := NewWithConfig(ctx.Logger(), ctx, testConfig(), mockQuota, mockUsers, mockBilling, mockPricing, nil)
+		subscription := &stripe.Subscription{
+			ID:       TestSubscriptionID,
+			Customer: &stripe.Customer{ID: TestCustomerID},
+		}
+
+		err := gw.activateSubscriptionWithPeriodID(ctx, TestUserID, subscription, stripe.Event{}, periodID)
+
+		assert.NoError(tb, err)
 	})
 }
 

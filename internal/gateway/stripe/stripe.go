@@ -1754,18 +1754,25 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 	// Load the previous period before tracking the update so a zero-quota
 	// period only resets quota on a real plan transition, not on unrelated
 	// subscription.updated events such as quantity or metadata changes.
+	// A pending checkout row already carries the new period while inactive,
+	// so activation from that row still counts as a transition.
 	var previousPeriodID *uint
+	var previousWasActive bool
+	previousKnown := true
 	if g.billing != nil {
 		previousSubscriber, lookupErr := g.billing.GetSubscriberBySubscriptionID(ctx, subscription.ID, GatewayID)
 		if lookupErr != nil {
+			// Quota application must not fail an otherwise valid activation.
+			// Leave the previous state unknown so a zero-quota period does not
+			// destructively reset an out-of-band assignment on a transient error.
 			g.logger.Error("failed to load existing subscriber",
 				zap.Error(lookupErr),
 				zap.Uint("user_id", userID),
 				zap.String("subscription_id", subscription.ID))
-			return fmt.Errorf("failed to load existing subscriber: %w", lookupErr)
-		}
-		if previousSubscriber != nil {
+			previousKnown = false
+		} else if previousSubscriber != nil {
 			previousPeriodID = previousSubscriber.PricingPlanPeriodID
+			previousWasActive = previousSubscriber.IsActive
 		}
 	}
 
@@ -1791,8 +1798,11 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 	// Apply the quota plan after validation. Periods with a configured quota
 	// plan are idempotent. A zero-quota period only resets the user when the
 	// plan actually changed, so unrelated subscription updates do not drop a
-	// paid user to the default quota.
-	planChanged := previousPeriodID == nil || *previousPeriodID != pricingPlanPeriodID
+	// paid user to the default quota. Activating a pending row also counts as
+	// a change even when checkout already stored the new period id.
+	planChanged := previousKnown && (previousPeriodID == nil ||
+		*previousPeriodID != pricingPlanPeriodID ||
+		!previousWasActive)
 	if period.QuotaPlanID != 0 || planChanged {
 		g.assignQuotaPlan(ctx, user.ID, period)
 	}
