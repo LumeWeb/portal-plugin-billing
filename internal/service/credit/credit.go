@@ -530,6 +530,7 @@ func (s *CreditServiceDefault) isValidReferenceType(referenceType string) bool {
 		pluginCore.ReferenceTypeAtlosPayment:  true,
 		pluginCore.ReferenceTypeX402Payment:   true,
 		// System-generated reference types
+		pluginCore.ReferenceTypeSubscriptionRenewal: true,
 		pluginCore.ReferenceTypeManual: true,
 		pluginCore.ReferenceTypeUsage:  true,
 	}

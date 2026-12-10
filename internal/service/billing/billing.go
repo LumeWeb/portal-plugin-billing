@@ -7,14 +7,18 @@ import (
 	"time"
 
 	"github.com/samber/lo"
+	"github.com/shopspring/decimal"
 	pluginCore "go.lumeweb.com/portal-plugin-billing/core"
 	"go.lumeweb.com/portal-plugin-billing/internal"
 	"go.lumeweb.com/portal-plugin-billing/internal/api/dto"
 	"go.lumeweb.com/portal-plugin-billing/internal/config"
 	"go.lumeweb.com/portal-plugin-billing/internal/db/models"
+	billingEvent "go.lumeweb.com/portal-plugin-billing/internal/event"
 	"go.lumeweb.com/portal-plugin-billing/internal/gateway"
 	"go.lumeweb.com/portal-plugin-billing/internal/gateway/atlos"
 	"go.lumeweb.com/portal-plugin-billing/internal/gateway/stripe"
+	"go.lumeweb.com/portal-plugin-billing/internal/service/credit"
+	"go.lumeweb.com/portal-plugin-billing/pkg/ledger"
 	"go.lumeweb.com/portal-plugin-billing/pkg/subscription"
 	quotaCore "go.lumeweb.com/portal-plugin-quota/core"
 	"go.lumeweb.com/portal/core"
@@ -32,6 +36,7 @@ type BillingServiceDefault struct {
 	config         *config.ServiceConfig
 	pricingService pluginCore.PricingService
 	quota          quotaCore.QuotaService
+	coreCtx        core.Context
 }
 
 func (s *BillingServiceDefault) GetConfig() (any, error) {
@@ -87,6 +92,7 @@ type gatewaySetup struct {
 // registerGateways registers all configured payment gateways
 func (s *BillingServiceDefault) registerGateways(c core.Context, ctx context.Context) error {
 	s.config = core.GetServiceConfig[*config.ServiceConfig](c, pluginCore.BILLING_SERVICE)
+	s.coreCtx = c
 
 	s.pricingService = core.GetService[pluginCore.PricingService](c, pluginCore.PRICING_SERVICE)
 	if s.pricingService == nil {
@@ -895,6 +901,174 @@ func (s *BillingServiceDefault) GetExpiredSubscriptions(ctx context.Context, now
 		return sub
 	})
 	return result, nil
+}
+
+// RenewSubscriptionFromBalance extends an expired subscription by one billing
+// period using the user's ledger balance. The subscriber update and ledger debit
+// share one transaction, and the update is conditional on the old period end so
+// duplicate job runs or a concurrent webhook renewal cannot debit twice.
+func (s *BillingServiceDefault) RenewSubscriptionFromBalance(ctx context.Context, subscriberID uint, now time.Time) (*pluginCore.SubscriptionRenewalResult, error) {
+	ctx, span := core.TraceMethod(ctx, "BillingServiceDefault.RenewSubscriptionFromBalance")
+	defer span.End()
+
+	var result pluginCore.SubscriptionRenewalResult
+
+	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
+		result = pluginCore.SubscriptionRenewalResult{
+			Status: pluginCore.SubscriptionRenewalStatusNotDue,
+		}
+
+		var subscriber models.Subscriber
+		if err := tx.Preload("PricingPlanPeriod").First(&subscriber, subscriberID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return tx
+			}
+			tx.Error = err
+			return tx
+		}
+
+		result.UserID = subscriber.UserID
+		result.GatewayType = subscriber.GatewayType
+		result.SubscriptionID = subscriber.SubscriptionID
+		result.BillingPeriodStart = subscriber.BillingPeriodStart
+		result.BillingPeriodEnd = subscriber.BillingPeriodEnd
+
+		if !subscriber.IsActive || subscriber.BillingPeriodEnd == nil ||
+			!subscriber.BillingPeriodEnd.Before(now) {
+			return tx
+		}
+		if subscriber.WillCancelAt != nil {
+			result.Status = pluginCore.SubscriptionRenewalStatusNotRenewable
+			return tx
+		}
+		if subscriber.PricingPlanPeriodID == nil || subscriber.PricingPlanPeriod == nil {
+			result.Status = pluginCore.SubscriptionRenewalStatusNotRenewable
+			return tx
+		}
+
+		period := subscriber.PricingPlanPeriod
+		price := decimal.NewFromFloat(period.PriceUSD)
+		result.PlanID = period.PricingPlanID
+		result.PeriodID = period.ID
+		result.QuotaPlanID = period.QuotaPlanID
+		result.Amount = price
+
+		if !price.GreaterThan(decimal.Zero) {
+			result.Status = pluginCore.SubscriptionRenewalStatusNotRenewable
+			return tx
+		}
+
+		newStart := subscriber.BillingPeriodEnd.UTC()
+		newEnd, err := subscription.CalculatePeriodEnd(
+			newStart,
+			subscription.Cadence(period.Cadence),
+			period.RollingDays,
+		)
+		if err != nil {
+			tx.Error = fmt.Errorf("failed to calculate renewal period: %w", err)
+			return tx
+		}
+
+		creditRepo := credit.NewCreditRepository(tx)
+		creditLedger := ledger.NewLedger(creditRepo, ledger.GetGlobalRegistry())
+		balance, err := creditLedger.GetUserBalance(ctx, uint64(subscriber.UserID))
+		if err != nil {
+			tx.Error = fmt.Errorf("failed to get user balance: %w", err)
+			return tx
+		}
+		if balance.LessThan(price) {
+			result.Status = pluginCore.SubscriptionRenewalStatusInsufficientFunds
+			return tx
+		}
+
+		oldEnd := *subscriber.BillingPeriodEnd
+		update := tx.Model(&models.Subscriber{}).
+			Where("id = ? AND is_active = ? AND will_cancel_at IS NULL AND billing_period_end = ? AND pricing_plan_period_id = ?",
+				subscriber.ID, true, oldEnd, *subscriber.PricingPlanPeriodID).
+			Updates(map[string]any{
+				"billing_period_start": newStart,
+				"billing_period_end":   newEnd,
+				"payment_status":       "succeeded",
+			})
+		if update.Error != nil {
+			return update
+		}
+		if update.RowsAffected == 0 {
+			// Another process renewed or changed the subscription first.
+			result.Status = pluginCore.SubscriptionRenewalStatusNotDue
+			return tx
+		}
+
+		referenceID := fmt.Sprintf("subscription-renewal:%d:%d", subscriber.ID, oldEnd.UnixNano())
+		metadata := ledger.CreditMetadata{
+			Description: fmt.Sprintf("Prepaid renewal for subscription %d", subscriber.ID),
+			CreatedBy:   0,
+			Raw: map[string]interface{}{
+				"subscriber_id":     subscriber.ID,
+				"user_id":           subscriber.UserID,
+				"pricing_plan_id":   period.PricingPlanID,
+				"pricing_period_id": period.ID,
+				"previous_end":      oldEnd.UTC().Format(time.RFC3339Nano),
+				"new_end":           newEnd.UTC().Format(time.RFC3339Nano),
+			},
+		}
+		if err := creditLedger.DebitCreditWithIdempotency(
+			ctx,
+			uint64(subscriber.UserID),
+			price,
+			pluginCore.TransactionTypeTime,
+			referenceID,
+			pluginCore.ReferenceTypeSubscriptionRenewal,
+			referenceID,
+			metadata,
+		); err != nil {
+			tx.Error = fmt.Errorf("failed to debit renewal: %w", err)
+			return tx
+		}
+
+		result.Status = pluginCore.SubscriptionRenewalStatusRenewed
+		result.BillingPeriodStart = &newStart
+		result.BillingPeriodEnd = &newEnd
+		return tx
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if result.Status == pluginCore.SubscriptionRenewalStatusRenewed {
+		if s.quota != nil {
+			var quotaErr error
+			if result.QuotaPlanID == 0 {
+				quotaErr = s.quota.ResetUserQuotaPlan(ctx, result.UserID)
+			} else {
+				quotaErr = s.quota.AssignUserToPlan(ctx, result.UserID, result.QuotaPlanID)
+			}
+			if quotaErr != nil {
+				s.Logger().Error("failed to assign quota plan after prepaid renewal",
+					zap.Uint("user_id", result.UserID),
+					zap.Uint("quota_plan_id", result.QuotaPlanID),
+					zap.Error(quotaErr))
+			}
+		}
+
+		if s.coreCtx != nil {
+			evt := billingEvent.NewSubscriptionActiveEvent(
+				ctx,
+				result.UserID,
+				result.SubscriptionID,
+				result.GatewayType,
+				result.PlanID,
+				result.PeriodID,
+			)
+			if err := core.Fire(s.coreCtx, billingEvent.EVENT_SUBSCRIPTION_ACTIVE, evt); err != nil {
+				s.Logger().Error("failed to fire subscription active event after prepaid renewal",
+					zap.Uint("user_id", result.UserID),
+					zap.Error(err))
+			}
+		}
+	}
+
+	return &result, nil
 }
 
 func (s *BillingServiceDefault) GetActiveSubscription(ctx context.Context, userID uint) (*pluginCore.Subscriber, error) {

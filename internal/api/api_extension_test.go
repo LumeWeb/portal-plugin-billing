@@ -100,6 +100,79 @@ func assertSubscriptionStatus(t coreTesting.TB, response dto.SubscriptionStatusR
 	assert.Equal(t, expectedPricingPlanPeriodID, response.PricingPlanPeriodID)
 }
 
+func TestHandleGetBalance_Coverage(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		ts := setupTest(ctx)
+		pricingSvc := core.GetService[*pluginCore.MockPricingService](ctx, pluginCore.PRICING_SERVICE)
+		ts.userSvc.EXPECT().AccountExists(mock.Anything, uint(1)).Return(true, nil, nil)
+
+		periodID := uint(9)
+		renewalAt := time.Now().UTC().Add(72 * time.Hour).Truncate(time.Second)
+		subscriber := createMockSubscriber(1, "stripe", "cus_123", true, &periodID)
+		subscriber.BillingPeriodEnd = &renewalAt
+
+		ts.billingSvc.EXPECT().GetActiveSubscription(mock.Anything, uint(1)).Return(subscriber, nil).Once()
+		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, periodID).Return(&internalModels.PricingPlanPeriod{
+			PricingPlanID: 5,
+			Cadence:       "monthly",
+			PriceUSD:      10,
+		}, nil).Once()
+		ts.creditSvc.EXPECT().GetUserBalance(mock.Anything, uint64(1)).Return(decimal.NewFromInt(25), nil).Once()
+
+		req, err := ts.createAuthenticatedRequest(ctx, "GET", "/api/account/billing/balance", nil, "1")
+		require.NoError(tb, err)
+		w := httptest.NewRecorder()
+		ts.router.ServeHTTP(w, req)
+
+		require.Equal(tb, http.StatusOK, w.Code)
+
+		var response dto.BalanceResponse
+		require.NoError(tb, json.Unmarshal(w.Body.Bytes(), &response))
+		assert.True(tb, response.Balance.Equal(decimal.NewFromInt(25)))
+		require.NotNil(tb, response.Coverage)
+		assert.True(tb, response.Coverage.CoversNextRenewal)
+		require.NotNil(tb, response.Coverage.NextRenewalAt)
+		assert.True(tb, response.Coverage.NextRenewalAt.Equal(renewalAt))
+		require.NotNil(tb, response.Coverage.RenewalAmount)
+		assert.True(tb, response.Coverage.RenewalAmount.Equal(decimal.NewFromInt(10)))
+		assert.Equal(tb, 2, response.Coverage.PeriodsCovered)
+		require.NotNil(tb, response.Coverage.CoveredUntil)
+		assert.True(tb, response.Coverage.CoveredUntil.Equal(renewalAt.AddDate(0, 2, 0)))
+	}, getUserAPITestOptions())
+}
+
+func TestHandleGetBalance_CoverageUnderfunded(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		ts := setupTest(ctx)
+		pricingSvc := core.GetService[*pluginCore.MockPricingService](ctx, pluginCore.PRICING_SERVICE)
+		ts.userSvc.EXPECT().AccountExists(mock.Anything, uint(1)).Return(true, nil, nil)
+
+		periodID := uint(9)
+		subscriber := createMockSubscriber(1, "stripe", "cus_123", true, &periodID)
+		ts.billingSvc.EXPECT().GetActiveSubscription(mock.Anything, uint(1)).Return(subscriber, nil).Once()
+		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, periodID).Return(&internalModels.PricingPlanPeriod{
+			PricingPlanID: 5,
+			Cadence:       "monthly",
+			PriceUSD:      10,
+		}, nil).Once()
+		ts.creditSvc.EXPECT().GetUserBalance(mock.Anything, uint64(1)).Return(decimal.NewFromInt(5), nil).Once()
+
+		req, err := ts.createAuthenticatedRequest(ctx, "GET", "/api/account/billing/balance", nil, "1")
+		require.NoError(tb, err)
+		w := httptest.NewRecorder()
+		ts.router.ServeHTTP(w, req)
+
+		require.Equal(tb, http.StatusOK, w.Code)
+
+		var response dto.BalanceResponse
+		require.NoError(tb, json.Unmarshal(w.Body.Bytes(), &response))
+		require.NotNil(tb, response.Coverage)
+		assert.False(tb, response.Coverage.CoversNextRenewal)
+		assert.Equal(tb, 0, response.Coverage.PeriodsCovered)
+		assert.Nil(tb, response.Coverage.CoveredUntil)
+	}, getUserAPITestOptions())
+}
+
 func TestMain(m *testing.M) {
 	// Base test setup without global API extensions.
 	// Individual tests should call getUserAPITestOptions() or getAdminAPITestOptions()

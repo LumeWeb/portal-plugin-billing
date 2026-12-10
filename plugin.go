@@ -23,7 +23,7 @@ func GetPluginInfo() core.PluginInfo {
 	return core.PluginInfo{
 		ID:      internal.PLUGIN_NAME,
 		Version: build.GetInfo(),
-		Depends:    []string{"dashboard", "quota"},
+		Depends: []string{"dashboard", "quota"},
 		Services: func() ([]core.ServiceInfo, error) {
 			return []core.ServiceInfo{
 				{ID: internal.PLUGIN_NAME, Factory: billing.NewBillingService, Depends: []string{PRICING_SERVICE, pluginCore.CREDIT_SERVICE}},
@@ -77,6 +77,12 @@ func GetPluginInfo() core.PluginInfo {
 				Name: "cancellation_reconciliation",
 				Factory: func() (core.CronJob, error) {
 					return billing.NewCancellationReconciliationJob(), nil
+				},
+			},
+			{
+				Name: "subscription_renewal",
+				Factory: func() (core.CronJob, error) {
+					return billing.NewSubscriptionRenewalJob(), nil
 				},
 			},
 			{

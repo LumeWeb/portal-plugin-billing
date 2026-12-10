@@ -214,10 +214,25 @@ type DeletedCreditsListResponse struct {
 	Total int64        `json:"total"`
 }
 
+// BalanceCoverage describes what a user's current credit balance can pay for.
+type BalanceCoverage struct {
+	// CoversNextRenewal is true when the balance covers the next period price.
+	CoversNextRenewal bool `json:"covers_next_renewal"`
+	// NextRenewalAt is when the active subscription period ends.
+	NextRenewalAt *time.Time `json:"next_renewal_at,omitempty"`
+	// RenewalAmount is the price of one billing period.
+	RenewalAmount *decimal.Decimal `json:"renewal_amount,omitempty"`
+	// PeriodsCovered is how many full periods the balance can pay for.
+	PeriodsCovered int `json:"periods_covered"`
+	// CoveredUntil is the end of the last period the balance covers.
+	CoveredUntil *time.Time `json:"covered_until,omitempty"`
+}
+
 // BalanceResponse represents a user's credit balance
 type BalanceResponse struct {
-	UserID  uint64          `json:"user_id"`
-	Balance decimal.Decimal `json:"balance"`
+	UserID   uint64           `json:"user_id"`
+	Balance  decimal.Decimal  `json:"balance"`
+	Coverage *BalanceCoverage `json:"coverage,omitempty"`
 }
 
 // FromModel converts CreditsBalanceView to BalanceResponse

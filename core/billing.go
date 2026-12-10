@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"go.lumeweb.com/portal-plugin-billing/internal/db/models"
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/queryutil"
@@ -27,6 +28,38 @@ const PaymentStatusPastDue = "past_due"
 
 // PaymentStatusSucceeded marks a subscription whose payment is current.
 const PaymentStatusSucceeded = "succeeded"
+
+// SubscriptionRenewalStatus describes the outcome of a prepaid renewal attempt.
+type SubscriptionRenewalStatus string
+
+const (
+	// SubscriptionRenewalStatusRenewed means the period was extended and debited.
+	SubscriptionRenewalStatusRenewed SubscriptionRenewalStatus = "renewed"
+	// SubscriptionRenewalStatusInsufficientFunds means the balance cannot cover
+	// the period price; the subscription should enter the grace flow.
+	SubscriptionRenewalStatusInsufficientFunds SubscriptionRenewalStatus = "insufficient_funds"
+	// SubscriptionRenewalStatusNotDue means the subscription was already renewed
+	// or is not currently expired.
+	SubscriptionRenewalStatusNotDue SubscriptionRenewalStatus = "not_due"
+	// SubscriptionRenewalStatusNotRenewable means the subscription cannot renew
+	// from balance (scheduled cancellation, no period, or a free period).
+	SubscriptionRenewalStatusNotRenewable SubscriptionRenewalStatus = "not_renewable"
+)
+
+// SubscriptionRenewalResult reports a prepaid renewal attempt and the current
+// billing period after the attempt.
+type SubscriptionRenewalResult struct {
+	Status             SubscriptionRenewalStatus
+	UserID             uint
+	GatewayType        string
+	SubscriptionID     string
+	PlanID             uint
+	PeriodID           uint
+	QuotaPlanID        uint
+	Amount             decimal.Decimal
+	BillingPeriodStart *time.Time
+	BillingPeriodEnd   *time.Time
+}
 
 // BillingService handles billing operations and webhook processing
 type BillingService interface {
@@ -71,6 +104,10 @@ type BillingService interface {
 	// subscribers whose billing period has ended, including those still inside
 	// their grace period when not already marked past due.
 	GetExpiredSubscriptions(ctx context.Context, now time.Time, afterID uint, limit int) ([]Subscriber, error)
+	// RenewSubscriptionFromBalance extends an expired subscription by one period
+	// when its ledger balance covers the period price. The subscriber update and
+	// debit are committed together and guarded by the previous period end.
+	RenewSubscriptionFromBalance(ctx context.Context, subscriberID uint, now time.Time) (*SubscriptionRenewalResult, error)
 	// MarkSubscriberPastDue marks an active subscriber as past due without
 	// removing access. Used when a billing period ends and grace begins.
 	MarkSubscriberPastDue(ctx context.Context, userID uint, gatewayType string) error

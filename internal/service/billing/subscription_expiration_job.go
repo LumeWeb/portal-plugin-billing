@@ -57,6 +57,7 @@ func (j *SubscriptionExpirationJob) Run(ctx core.Context, eventCtx context.Conte
 
 	now := time.Now().UTC()
 	gracePeriod := subscription.GracePeriodDefault()
+	renewed := 0
 	pastDue := 0
 	deactivated := 0
 	errors := 0
@@ -79,13 +80,37 @@ func (j *SubscriptionExpirationJob) Run(ctx core.Context, eventCtx context.Conte
 				continue
 			}
 
-			graceEnd := subscriber.BillingPeriodEnd.Add(gracePeriod)
+			periodEnd := subscriber.BillingPeriodEnd
+			renewal, renewErr := billingSvc.RenewSubscriptionFromBalance(ctx, subscriber.ID, now)
+			if renewErr != nil {
+				ctx.Logger().Error("Failed to renew expired subscription from balance",
+					zap.Uint("subscriber_id", subscriber.ID),
+					zap.Uint("user_id", subscriber.UserID),
+					zap.String("gateway_type", subscriber.GatewayType),
+					zap.Error(renewErr))
+				errors++
+				// Fall through to grace/deactivation using the stale period end
+				// so a persistent renewal error cannot grant free access.
+			} else if renewal != nil {
+				switch renewal.Status {
+				case pluginCore.SubscriptionRenewalStatusRenewed:
+					renewed++
+					continue
+				case pluginCore.SubscriptionRenewalStatusNotDue:
+					continue
+				}
+				if renewal.BillingPeriodEnd != nil {
+					periodEnd = renewal.BillingPeriodEnd
+				}
+			}
+
+			graceEnd := periodEnd.Add(gracePeriod)
 			if now.Before(graceEnd) {
 				if err := billingSvc.MarkSubscriberPastDue(ctx, subscriber.UserID, subscriber.GatewayType); err != nil {
 					ctx.Logger().Error("Failed to mark expired subscription past due",
 						zap.Uint("user_id", subscriber.UserID),
 						zap.String("gateway_type", subscriber.GatewayType),
-						zap.Time("billing_period_end", *subscriber.BillingPeriodEnd),
+						zap.Time("billing_period_end", *periodEnd),
 						zap.Time("grace_ends_at", graceEnd),
 						zap.Error(err))
 					errors++
@@ -100,7 +125,7 @@ func (j *SubscriptionExpirationJob) Run(ctx core.Context, eventCtx context.Conte
 				ctx.Logger().Error("Failed to deactivate expired subscription",
 					zap.Uint("user_id", subscriber.UserID),
 					zap.String("gateway_type", subscriber.GatewayType),
-					zap.Time("billing_period_end", *subscriber.BillingPeriodEnd),
+					zap.Time("billing_period_end", *periodEnd),
 					zap.Time("grace_ends_at", graceEnd),
 					zap.Error(err))
 				errors++
@@ -118,6 +143,7 @@ func (j *SubscriptionExpirationJob) Run(ctx core.Context, eventCtx context.Conte
 
 	ctx.Logger().Info("Subscription expiration completed",
 		zap.Int("expired_count", expiredCount),
+		zap.Int("renewed_count", renewed),
 		zap.Int("past_due_count", pastDue),
 		zap.Int("deactivated_count", deactivated),
 		zap.Int("error_count", errors))

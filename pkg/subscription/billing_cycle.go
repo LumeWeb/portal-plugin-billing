@@ -1,7 +1,10 @@
 // Package subscription provides billing cycle calculation utilities for subscription management.
 package subscription
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // DaysInCycle calculates the total number of days in a billing cycle.
 //
@@ -200,6 +203,19 @@ func CalculateFirstCycle(startDate time.Time, cadence Cadence) BillingCycle {
 		EndAt:   endDate,
 		Cadence: cadence,
 	}
+}
+
+// CalculatePeriodEnd returns the end of one billing period starting at start.
+// Rolling cadences use rollingDays because Cadence.AddTo cannot advance them
+// without that context.
+func CalculatePeriodEnd(start time.Time, cadence Cadence, rollingDays *int) (time.Time, error) {
+	if cadence == CadenceRolling {
+		if rollingDays == nil || *rollingDays <= 0 {
+			return time.Time{}, fmt.Errorf("rolling period requires positive rolling_days")
+		}
+		return start.AddDate(0, 0, *rollingDays), nil
+	}
+	return cadence.AddTo(start)
 }
 
 // CalculateNextCycle calculates the subsequent billing cycle from a given cycle.
