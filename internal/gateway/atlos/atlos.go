@@ -1107,32 +1107,41 @@ func (g *AtlosGateway) recalculateProrationAmount(
 	return subscription.NetResult(prorationResult), nil
 }
 
-// assignQuotaPlan assigns the quota plan configured on the given pricing plan
-// period (parity with the Stripe gateway). Assignment is idempotent, so it is
+// assignQuotaPlan applies the quota plan configured on the given pricing plan
+// period (parity with the Stripe gateway). A period with QuotaPlanID == 0
+// means "use the default plan", so it resets the user instead of leaving a
+// stale paid quota in place. Assignment and reset are idempotent, so they are
 // safe to repeat across activations, renewals, and plan changes. A quota
-// assignment failure is logged but never fails the caller: payment and
-// subscription state are already recorded at that point, and failing (e.g. a
-// webhook) would cause ATLOS to retry a postback whose side effects have
-// already been applied.
+// failure is logged but never fails the caller: payment and subscription state
+// are already recorded at that point, and failing (e.g. a webhook) would cause
+// ATLOS to retry a postback whose side effects have already been applied.
 func (g *AtlosGateway) assignQuotaPlan(ctx context.Context, userID uint, period *billingModels.PricingPlanPeriod) {
-	if period == nil || period.QuotaPlanID == 0 {
-		return
-	}
-
 	if g.quota == nil {
-		g.coreCtx.Logger().Error("quota service not configured, cannot assign quota plan",
-			zap.Uint("user_id", userID),
-			zap.Uint("period_id", period.ID),
-			zap.Uint("quota_plan_id", period.QuotaPlanID))
+		fields := []zap.Field{zap.Uint("user_id", userID)}
+		if period != nil {
+			fields = append(fields, zap.Uint("period_id", period.ID), zap.Uint("quota_plan_id", period.QuotaPlanID))
+		}
+		g.coreCtx.Logger().Error("quota service not configured, cannot apply quota plan", fields...)
 		return
 	}
 
-	if err := g.quota.AssignUserToPlan(ctx, userID, period.QuotaPlanID); err != nil {
-		g.coreCtx.Logger().Error("failed to assign quota plan",
-			zap.Uint("user_id", userID),
-			zap.Uint("period_id", period.ID),
-			zap.Uint("quota_plan_id", period.QuotaPlanID),
-			zap.Error(err))
+	if period != nil && period.QuotaPlanID != 0 {
+		if err := g.quota.AssignUserToPlan(ctx, userID, period.QuotaPlanID); err != nil {
+			g.coreCtx.Logger().Error("failed to assign quota plan",
+				zap.Uint("user_id", userID),
+				zap.Uint("period_id", period.ID),
+				zap.Uint("quota_plan_id", period.QuotaPlanID),
+				zap.Error(err))
+		}
+		return
+	}
+
+	fields := []zap.Field{zap.Uint("user_id", userID)}
+	if period != nil {
+		fields = append(fields, zap.Uint("period_id", period.ID))
+	}
+	if err := g.quota.ResetUserQuotaPlan(ctx, userID); err != nil {
+		g.coreCtx.Logger().Error("failed to reset quota plan to default", append(fields, zap.Error(err))...)
 	}
 }
 

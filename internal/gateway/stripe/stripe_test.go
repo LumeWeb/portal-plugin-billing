@@ -267,9 +267,16 @@ func setupSubscriptionActivationMocks(mockQuota *quotaCore.MockQuotaService, moc
 	pricingPlanID := uint(1)
 	period := &billingModels.PricingPlanPeriod{
 		PricingPlanID: pricingPlanID,
+		QuotaPlanID:   quotaPlanID,
 	}
 	period.ID = pricingPlanPeriodID
 	mockPricing.EXPECT().GetPricingPlanPeriod(mock.Anything, pricingPlanPeriodID).Return(period, nil)
+
+	if quotaPlanID == 0 {
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, userID).Return(nil)
+	} else {
+		mockQuota.EXPECT().AssignUserToPlan(mock.Anything, userID, quotaPlanID).Return(nil)
+	}
 
 	// Billing service tracks with PricingPlanPeriodID
 	mockBilling.EXPECT().CreateOrUpdateSubscriber(
@@ -357,6 +364,11 @@ func TestStripeGateway_HandleWebhook_SubscriptionUpdated(t *testing.T) {
 	pricingPlanID := uint(2)
 	quotaPlanID := uint(10) // Different ID to test the mapping
 	runSubscriptionActivationTest(t, EventTypeSubscriptionUpdated, pricingPlanID, quotaPlanID)
+}
+
+func TestStripeGateway_HandleWebhook_SubscriptionUpdated_ZeroQuotaPlanResets(t *testing.T) {
+	pricingPlanID := uint(2)
+	runSubscriptionActivationTest(t, EventTypeSubscriptionUpdated, pricingPlanID, 0)
 }
 
 func TestStripeGateway_HandleWebhook_UnknownEvent(t *testing.T) {
@@ -1076,7 +1088,11 @@ func setupSubscriptionResumeMocks(mockQuota *quotaCore.MockQuotaService, mockUse
 		QuotaPlanID: quotaPlanID,
 	}, nil)
 
-	mockQuota.EXPECT().AssignUserToPlan(mock.Anything, userID, quotaPlanID).Return(nil)
+	if quotaPlanID == 0 {
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, userID).Return(nil)
+	} else {
+		mockQuota.EXPECT().AssignUserToPlan(mock.Anything, userID, quotaPlanID).Return(nil)
+	}
 }
 
 // Helper function to run a subscription resume test scenario
@@ -1105,6 +1121,11 @@ func TestStripeGateway_HandleWebhook_SubscriptionResumed(t *testing.T) {
 	pricingPlanPeriodID := uint(2)
 	quotaPlanID := uint(10)
 	runSubscriptionResumeTest(t, EventTypeSubscriptionResumed, pricingPlanPeriodID, quotaPlanID)
+}
+
+func TestStripeGateway_HandleWebhook_SubscriptionResumed_ZeroQuotaPlanResets(t *testing.T) {
+	pricingPlanPeriodID := uint(2)
+	runSubscriptionResumeTest(t, EventTypeSubscriptionResumed, pricingPlanPeriodID, 0)
 }
 
 func TestStripeGateway_GetCustomerPortalURL_Success(t *testing.T) {

@@ -1757,22 +1757,11 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 		period = nil
 	}
 
-	// Assign quota plan if configured
-	if period != nil && period.QuotaPlanID != 0 {
-		if g.quota == nil {
-			g.logger.Error("quota service not configured, cannot assign quota plan",
-				zap.Uint("pricing_plan_period_id", pricingPlanPeriodID),
-				zap.Uint("quota_plan_id", period.QuotaPlanID))
-		} else {
-			if err := g.quota.AssignUserToPlan(ctx, user.ID, period.QuotaPlanID); err != nil {
-				g.logger.Error("failed to assign quota plan",
-					zap.Error(err),
-					zap.Uint("user_id", user.ID),
-					zap.Uint("pricing_plan_period_id", pricingPlanPeriodID),
-					zap.Uint("quota_plan_id", period.QuotaPlanID))
-				// Don't fail activation on quota assignment failure - user still needs access
-			}
-		}
+	// Apply the quota plan if the period was found. A lookup failure is logged
+	// above and leaves quota unchanged; a found period with QuotaPlanID == 0
+	// resets the user to the default plan instead of keeping a stale paid plan.
+	if period != nil {
+		g.assignQuotaPlan(ctx, user.ID, period)
 	}
 
 	// Track subscriber in billing service with PricingPlanPeriod ID
@@ -2021,14 +2010,8 @@ func (g *StripeGateway) resumeSubscription(ctx context.Context, userID uint, sub
 						zap.Uint("pricing_plan_period_id", periodID))
 				}
 
-				// Assign quota plan if configured
-				if g.quota != nil && period != nil && period.QuotaPlanID != 0 {
-					if err := g.quota.AssignUserToPlan(ctx, user.ID, period.QuotaPlanID); err != nil {
-						g.logger.Error("failed to assign user to quota plan after resume",
-							zap.Error(err),
-							zap.Uint("user_id", user.ID),
-							zap.Uint("quota_plan_id", period.QuotaPlanID))
-					}
+				if period != nil {
+					g.assignQuotaPlan(ctx, user.ID, period)
 				}
 			}
 
@@ -2040,6 +2023,42 @@ func (g *StripeGateway) resumeSubscription(ctx context.Context, userID uint, sub
 			return nil
 		},
 	)
+}
+
+// assignQuotaPlan applies the period's quota plan, or resets to the default
+// plan when the period has no QuotaPlanID. A nil period means the lookup failed
+// and must leave the existing quota untouched. Failures are logged and never
+// fail the webhook: the subscription state is already recorded.
+func (g *StripeGateway) assignQuotaPlan(ctx context.Context, userID uint, period *billingModels.PricingPlanPeriod) {
+	if period == nil {
+		return
+	}
+
+	if g.quota == nil {
+		g.logger.Error("quota service not configured, cannot apply quota plan",
+			zap.Uint("user_id", userID),
+			zap.Uint("pricing_plan_period_id", period.ID),
+			zap.Uint("quota_plan_id", period.QuotaPlanID))
+		return
+	}
+
+	if period.QuotaPlanID == 0 {
+		if err := g.quota.ResetUserQuotaPlan(ctx, userID); err != nil {
+			g.logger.Error("failed to reset quota plan to default",
+				zap.Error(err),
+				zap.Uint("user_id", userID),
+				zap.Uint("pricing_plan_period_id", period.ID))
+		}
+		return
+	}
+
+	if err := g.quota.AssignUserToPlan(ctx, userID, period.QuotaPlanID); err != nil {
+		g.logger.Error("failed to assign quota plan",
+			zap.Error(err),
+			zap.Uint("user_id", userID),
+			zap.Uint("pricing_plan_period_id", period.ID),
+			zap.Uint("quota_plan_id", period.QuotaPlanID))
+	}
 }
 
 // validateServices checks if required services are available

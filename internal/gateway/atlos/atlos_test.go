@@ -395,9 +395,9 @@ func TestAtlosGateway_HandleWebhook_Success(t *testing.T) {
 }
 
 // Verifies that when the pricing plan period has no quota plan configured
-// (QuotaPlanID == 0), the webhook still succeeds and no quota assignment is
-// attempted.
-func TestAtlosGateway_HandleWebhook_NoQuotaPlan_SkipsAssignment(t *testing.T) {
+// (QuotaPlanID == 0), the webhook resets the user to the default quota plan
+// instead of leaving a stale paid plan in place.
+func TestAtlosGateway_HandleWebhook_NoQuotaPlan_ResetsToDefault(t *testing.T) {
 	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
 		mockUsers := core.GetService[*coreTesting.MockUserService](ctx, core.USER_SERVICE)
@@ -475,6 +475,8 @@ func TestAtlosGateway_HandleWebhook_NoQuotaPlan_SkipsAssignment(t *testing.T) {
 			"ATLOS payment completed",
 			uint64(0),
 		).Return(nil)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.AnythingOfType("*context.valueCtx"), userID).Return(nil)
 
 		handlerGw := New(ctx, pluginConfig.AtlosConfig{APIKey: TestAPISecret, MerchantID: TestMerchantID}, nil, mockQuota, mockUsers, mockBilling, mockPricing, mockCredit)
 		err = handlerGw.HandleWebhook(context.Background(), payload)
