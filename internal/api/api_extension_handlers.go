@@ -347,6 +347,9 @@ func (e *APIExtension) buildBalanceCoverage(ctx context.Context, userID uint64, 
 	if err != nil || subscriber == nil || subscriber.PricingPlanPeriodID == nil {
 		return nil
 	}
+	if subscriber.WillCancelAt != nil {
+		return nil
+	}
 
 	period, err := e.pricingService.GetPricingPlanPeriod(ctx, *subscriber.PricingPlanPeriodID)
 	if err != nil || period == nil {
@@ -364,9 +367,13 @@ func (e *APIExtension) buildBalanceCoverage(ctx context.Context, userID uint64, 
 		RenewalAmount:     &price,
 	}
 
+	const maxCoveragePeriods int64 = 1000
 	periods := balance.Div(price).Floor().IntPart()
 	if periods <= 0 {
 		return coverage
+	}
+	if periods > maxCoveragePeriods {
+		periods = maxCoveragePeriods
 	}
 	coverage.PeriodsCovered = int(periods)
 

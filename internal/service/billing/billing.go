@@ -941,6 +941,10 @@ func (s *BillingServiceDefault) RenewSubscriptionFromBalance(ctx context.Context
 			result.Status = pluginCore.SubscriptionRenewalStatusNotRenewable
 			return tx
 		}
+		if subscriber.SubscriptionID != "" || subscriber.ExternalID != "" {
+			result.Status = pluginCore.SubscriptionRenewalStatusNotRenewable
+			return tx
+		}
 		if subscriber.PricingPlanPeriodID == nil || subscriber.PricingPlanPeriod == nil {
 			result.Status = pluginCore.SubscriptionRenewalStatusNotRenewable
 			return tx
@@ -1036,14 +1040,11 @@ func (s *BillingServiceDefault) RenewSubscriptionFromBalance(ctx context.Context
 	}
 
 	if result.Status == pluginCore.SubscriptionRenewalStatusRenewed {
-		if s.quota != nil {
-			var quotaErr error
-			if result.QuotaPlanID == 0 {
-				quotaErr = s.quota.ResetUserQuotaPlan(ctx, result.UserID)
-			} else {
-				quotaErr = s.quota.AssignUserToPlan(ctx, result.UserID, result.QuotaPlanID)
-			}
-			if quotaErr != nil {
+		// Renewing the same period must not downgrade a user whose period has
+		// no quota plan (unlimited tier or an out-of-band assignment). This
+		// matches the Stripe and ATLOS renewal paths.
+		if s.quota != nil && result.QuotaPlanID != 0 {
+			if quotaErr := s.quota.AssignUserToPlan(ctx, result.UserID, result.QuotaPlanID); quotaErr != nil {
 				s.Logger().Error("failed to assign quota plan after prepaid renewal",
 					zap.Uint("user_id", result.UserID),
 					zap.Uint("quota_plan_id", result.QuotaPlanID),

@@ -141,6 +141,33 @@ func TestHandleGetBalance_Coverage(t *testing.T) {
 	}, getUserAPITestOptions())
 }
 
+func TestHandleGetBalance_CoverageNilWhenCancelling(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		ts := setupTest(ctx)
+		ts.userSvc.EXPECT().AccountExists(mock.Anything, uint(1)).Return(true, nil, nil)
+
+		periodID := uint(9)
+		renewalAt := time.Now().UTC().Add(72 * time.Hour).Truncate(time.Second)
+		subscriber := createMockSubscriber(1, "stripe", "cus_123", true, &periodID)
+		subscriber.BillingPeriodEnd = &renewalAt
+		subscriber.WillCancelAt = &renewalAt
+
+		ts.billingSvc.EXPECT().GetActiveSubscription(mock.Anything, uint(1)).Return(subscriber, nil).Once()
+		ts.creditSvc.EXPECT().GetUserBalance(mock.Anything, uint64(1)).Return(decimal.NewFromInt(25), nil).Once()
+
+		req, err := ts.createAuthenticatedRequest(ctx, "GET", "/api/account/billing/balance", nil, "1")
+		require.NoError(tb, err)
+		w := httptest.NewRecorder()
+		ts.router.ServeHTTP(w, req)
+
+		require.Equal(tb, http.StatusOK, w.Code)
+
+		var response dto.BalanceResponse
+		require.NoError(tb, json.Unmarshal(w.Body.Bytes(), &response))
+		assert.Nil(tb, response.Coverage)
+	}, getUserAPITestOptions())
+}
+
 func TestHandleGetBalance_CoverageUnderfunded(t *testing.T) {
 	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		ts := setupTest(ctx)

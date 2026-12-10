@@ -2,7 +2,6 @@ package billing
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -25,9 +24,7 @@ func createRenewableSubscription(t *testing.T, ctx core.Context, userID uint, pe
 	start := end.AddDate(0, -1, 0)
 	subscriber := &models.Subscriber{
 		UserID:              userID,
-		GatewayType:         "stripe",
-		ExternalID:          fmt.Sprintf("cus_%d", userID),
-		SubscriptionID:      fmt.Sprintf("sub_%d", userID),
+		GatewayType:         "portal",
 		IsActive:            true,
 		PricingPlanPeriodID: &periodID,
 		BillingPeriodStart:  &start,
@@ -210,6 +207,30 @@ func TestSubscriptionRenewalJob_UnderfundedMarksPastDueWithoutDebit(t *testing.T
 	}, getBillingTestOptions())
 }
 
+func TestSubscriptionExpirationJob_RenewalErrorStillMarksPastDue(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+
+		now := time.Now().UTC()
+		oldEnd := now.Add(-time.Hour).Truncate(time.Second)
+		period := createRenewalPeriod(t, ctx, 51, 10, 7)
+		require.NoError(tb, ctx.DB().Model(&models.PricingPlanPeriod{}).
+			Where("id = ?", period.ID).
+			Update("cadence", "invalid").Error)
+		subscriber := createRenewableSubscription(t, ctx, 611, period.ID, oldEnd)
+		seedCredit(t, ctx, 611, 100)
+
+		require.NoError(tb, NewSubscriptionExpirationJob().Run(ctx, context.Background()))
+
+		stored, err := service.GetSubscriberByID(ctx, subscriber.ID)
+		require.NoError(tb, err)
+		assert.True(tb, stored.IsActive)
+		assert.Equal(tb, pluginCore.PaymentStatusPastDue, stored.PaymentStatus)
+		assert.Equal(tb, int64(0), countRenewalDebits(t, ctx, 611))
+	}, getBillingTestOptions())
+}
+
 func TestSubscriptionExpirationJob_RenewsFundedSubscription(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
@@ -257,6 +278,49 @@ func TestSubscriptionExpirationJob_UnderfundedAfterGraceDeactivatesAndResetsQuot
 		assert.False(tb, stored.IsActive)
 		assert.Nil(tb, stored.PricingPlanPeriodID)
 		assert.Equal(tb, int64(0), countRenewalDebits(t, ctx, 606))
+	}, getBillingTestOptions())
+}
+
+func TestRenewSubscriptionFromBalance_SkipsGatewayManagedSubscription(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+
+		now := time.Now().UTC()
+		oldEnd := now.Add(-time.Hour).Truncate(time.Second)
+		period := createRenewalPeriod(t, ctx, 49, 10, 7)
+		subscriber := createRenewableSubscription(t, ctx, 609, period.ID, oldEnd)
+		seedCredit(t, ctx, 609, 100)
+		require.NoError(tb, ctx.DB().Model(&models.Subscriber{}).Where("id = ?", subscriber.ID).
+			Updates(map[string]any{
+				"external_id":     "cus_gateway",
+				"subscription_id": "sub_gateway",
+			}).Error)
+
+		result, err := service.RenewSubscriptionFromBalance(ctx, subscriber.ID, now)
+		require.NoError(tb, err)
+		assert.Equal(tb, pluginCore.SubscriptionRenewalStatusNotRenewable, result.Status)
+		assert.Equal(tb, int64(0), countRenewalDebits(t, ctx, 609))
+	}, getBillingTestOptions())
+}
+
+func TestRenewSubscriptionFromBalance_ZeroQuotaPlanDoesNotReset(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		now := time.Now().UTC()
+		oldEnd := now.Add(-time.Hour).Truncate(time.Second)
+		period := createRenewalPeriod(t, ctx, 50, 10, 0)
+		subscriber := createRenewableSubscription(t, ctx, 610, period.ID, oldEnd)
+		seedCredit(t, ctx, 610, 100)
+
+		result, err := service.RenewSubscriptionFromBalance(ctx, subscriber.ID, now)
+		require.NoError(tb, err)
+		assert.Equal(tb, pluginCore.SubscriptionRenewalStatusRenewed, result.Status)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
+		mockQuota.AssertNotCalled(tb, "AssignUserToPlan", mock.Anything, mock.Anything, mock.Anything)
 	}, getBillingTestOptions())
 }
 
