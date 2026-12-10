@@ -772,6 +772,8 @@ func TestBillingService_DeactivateSubscriber_ResetsQuotaPlan(t *testing.T) {
 
 		err := service.CreateOrUpdateSubscriber(context.Background(), 77, "stripe", "cus_77", "sub_77", true, nil)
 		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 77).Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
 
 		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(77)).Return(nil).Once()
 
@@ -816,6 +818,8 @@ func TestBillingService_DeactivateSubscriber_KeepsQuotaResetBestEffort(t *testin
 
 		err := service.CreateOrUpdateSubscriber(context.Background(), 100, "stripe", "cus_100", "sub_100", true, nil)
 		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 100).Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
 
 		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(100)).Return(errors.New("quota unavailable")).Once()
 
@@ -825,6 +829,17 @@ func TestBillingService_DeactivateSubscriber_KeepsQuotaResetBestEffort(t *testin
 		subscriber, getErr := service.GetActiveSubscriber(context.Background(), 100, "stripe")
 		assert.NoError(tb, getErr)
 		assert.Nil(tb, subscriber)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_NoMatchingRowDoesNotReset(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.DeactivateSubscriber(context.Background(), 121, "stripe")
+		assert.NoError(tb, err)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
 	}, getBillingTestOptions())
 }
 
@@ -856,6 +871,8 @@ func TestBillingService_DeactivateSubscriber_ReturnsQuotaResetError(t *testing.T
 		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
 
 		err := service.CreateOrUpdateSubscriber(context.Background(), 99, "stripe", "cus_99", "sub_99", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 99).Update("pricing_plan_period_id", 1).Error
 		assert.NoError(tb, err)
 
 		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(99)).Return(errors.New("quota unavailable")).Once()

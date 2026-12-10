@@ -493,6 +493,7 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 		nil,
 		SubscriberDeactivated.WithLabelValues(gatewayType, LabelStatusError),
 		func() error {
+			var deactivatedPaidSubscription bool
 			err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
 				// Get the current subscriber before deactivating to save to history
 				var subscriber models.Subscriber
@@ -522,6 +523,19 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 					}
 				}
 
+				// A reset only makes sense if this deactivation actually removed
+				// a paid entitlement. A stale or replayed event with no matching
+				// subscriber row must leave any out-of-band quota plan alone.
+				var paidSubscriptions int64
+				if countErr := tx.WithContext(ctx).
+					Model(&models.Subscriber{}).
+					Where("user_id = ? AND gateway_type = ? AND is_active = ? AND pricing_plan_period_id IS NOT NULL", userID, gatewayType, true).
+					Count(&paidSubscriptions).Error; countErr != nil {
+					tx.Error = countErr
+					return tx
+				}
+				deactivatedPaidSubscription = paidSubscriptions > 0
+
 				// Deactivate the subscriber
 				return tx.Model(&models.Subscriber{}).
 					Where("user_id = ? AND gateway_type = ?", userID, gatewayType).
@@ -536,7 +550,7 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 			// cancellation, expiry, or an admin database cancel. Only reset when
 			// the user has no remaining active subscription, since the quota plan
 			// is per user while deactivation is per gateway.
-			if s.quota != nil {
+			if s.quota != nil && deactivatedPaidSubscription {
 				active, activeErr := s.IsUserActiveSubscriber(ctx, userID)
 				if activeErr != nil {
 					s.Logger().Error("failed to check for remaining active subscriptions after subscriber deactivation",
@@ -663,7 +677,8 @@ func (s *BillingServiceDefault) IsUserActiveSubscriber(ctx context.Context, user
 
 	var count int64
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Model(&models.Subscriber{}).
+		return tx.WithContext(ctx).
+			Model(&models.Subscriber{}).
 			Where("user_id = ? AND is_active = ? AND pricing_plan_period_id IS NOT NULL AND paused_at IS NULL", userID, true).
 			Count(&count)
 	})
