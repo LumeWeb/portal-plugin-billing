@@ -783,6 +783,69 @@ func TestBillingService_DeactivateSubscriber_ResetsQuotaPlan(t *testing.T) {
 	}, getBillingTestOptions())
 }
 
+func TestBillingService_DeactivateSubscriber_KeepsQuotaWhenAnotherGatewayIsActive(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 88, "stripe", "cus_88", "sub_88", true, nil)
+		assert.NoError(tb, err)
+		err = service.CreateOrUpdateSubscriber(context.Background(), 88, "paypal", "cus_paypal_88", "sub_paypal_88", true, nil)
+		assert.NoError(tb, err)
+
+		// A stale stripe cancellation must not downgrade the still-active
+		// paypal subscription's per-user quota plan.
+		err = service.DeactivateSubscriber(context.Background(), 88, "stripe")
+		assert.NoError(tb, err)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, uint(88))
+
+		// The final active subscription still resets quota on deactivation.
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(88)).Return(nil).Once()
+		err = service.DeactivateSubscriber(context.Background(), 88, "paypal")
+		assert.NoError(tb, err)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_KeepsQuotaResetBestEffort(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 100, "stripe", "cus_100", "sub_100", true, nil)
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(100)).Return(errors.New("quota unavailable")).Once()
+
+		err = service.DeactivateSubscriber(context.Background(), 100, "stripe")
+		assert.NoError(tb, err)
+
+		subscriber, getErr := service.GetActiveSubscriber(context.Background(), 100, "stripe")
+		assert.NoError(tb, getErr)
+		assert.Nil(tb, subscriber)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_ReturnsQuotaResetError(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 99, "stripe", "cus_99", "sub_99", true, nil)
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(99)).Return(errors.New("quota unavailable")).Once()
+
+		err = service.DeactivateSubscriberStrict(context.Background(), 99, "stripe")
+		assert.Error(tb, err)
+		assert.Contains(tb, err.Error(), "failed to reset quota plan after subscriber deactivation")
+
+		// Billing deactivation committed even though the quota reset failed.
+		subscriber, getErr := service.GetActiveSubscriber(context.Background(), 99, "stripe")
+		assert.NoError(tb, getErr)
+		assert.Nil(tb, subscriber)
+	}, getBillingTestOptions())
+}
+
 func TestBillingService_GetActiveSubscriber(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)

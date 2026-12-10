@@ -471,7 +471,21 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 	)
 }
 
+// DeactivateSubscriber deactivates a subscriber. Quota reset failures are
+// logged but not returned, so webhook retries and plan-change flows that will
+// assign a new quota plan immediately are not interrupted.
 func (s *BillingServiceDefault) DeactivateSubscriber(ctx context.Context, userID uint, gatewayType string) error {
+	return s.deactivateSubscriber(ctx, userID, gatewayType, false)
+}
+
+// DeactivateSubscriberStrict deactivates a subscriber and returns any quota
+// reset failure. Callers that cannot rely on a retry or a follow-up plan
+// assignment should use this variant so the failure is visible.
+func (s *BillingServiceDefault) DeactivateSubscriberStrict(ctx context.Context, userID uint, gatewayType string) error {
+	return s.deactivateSubscriber(ctx, userID, gatewayType, true)
+}
+
+func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID uint, gatewayType string, strictQuotaReset bool) error {
 	ctx, span := core.TraceMethod(ctx, "BillingServiceDefault.DeactivateSubscriber")
 	defer span.End()
 
@@ -519,15 +533,31 @@ func (s *BillingServiceDefault) DeactivateSubscriber(ctx context.Context, userID
 
 			// Ending a subscription removes the paid entitlement. Reset to the
 			// default quota plan so the old paid limits do not survive
-			// cancellation, expiry, or an admin database cancel. Quota failures
-			// are logged and do not fail the deactivation: the billing state is
-			// already committed and webhook retries must stay idempotent.
+			// cancellation, expiry, or an admin database cancel. Only reset when
+			// the user has no remaining active subscription, since the quota plan
+			// is per user while deactivation is per gateway.
 			if s.quota != nil {
-				if err := s.quota.ResetUserQuotaPlan(ctx, userID); err != nil {
-					s.Logger().Error("failed to reset quota plan after subscriber deactivation",
+				active, activeErr := s.IsUserActiveSubscriber(ctx, userID)
+				if activeErr != nil {
+					s.Logger().Error("failed to check for remaining active subscriptions after subscriber deactivation",
 						zap.Uint("user_id", userID),
 						zap.String("gateway_type", gatewayType),
-						zap.Error(err))
+						zap.Error(activeErr))
+					if strictQuotaReset {
+						return fmt.Errorf("failed to check remaining active subscriptions: %w", activeErr)
+					}
+					return nil
+				}
+				if !active {
+					if err := s.quota.ResetUserQuotaPlan(ctx, userID); err != nil {
+						s.Logger().Error("failed to reset quota plan after subscriber deactivation",
+							zap.Uint("user_id", userID),
+							zap.String("gateway_type", gatewayType),
+							zap.Error(err))
+						if strictQuotaReset {
+							return fmt.Errorf("failed to reset quota plan after subscriber deactivation: %w", err)
+						}
+					}
 				}
 			}
 

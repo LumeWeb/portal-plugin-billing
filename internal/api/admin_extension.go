@@ -1850,7 +1850,7 @@ func (e *AdminExtension) handleCancelUserSubscription(c echo.Context) error {
 	isDatabaseMode := request.Mode != nil && *request.Mode == dto.CancellationModeDatabase
 	if isDatabaseMode {
 		// Cancel directly in the database
-		if err := e.billingService.DeactivateSubscriber(reqCtx, uint(userID), sub.GatewayType); err != nil {
+		if err := e.billingService.DeactivateSubscriberStrict(reqCtx, uint(userID), sub.GatewayType); err != nil {
 			e.Logger().Error("failed to cancel subscription in database",
 				zap.Uint("user_id", uint(userID)),
 				zap.String("gateway_type", sub.GatewayType),
@@ -1902,8 +1902,8 @@ func (e *AdminExtension) handleCancelUserSubscription(c echo.Context) error {
 	// Check if gateway supports admin backend cancellation
 	supported, exists := capabilities.AdminOperations[pluginCore.OperationCancel]
 	if !exists || !supported {
-		return ctx.Error(NewError(ErrKeyManagementOperationFailed, 
-			fmt.Errorf("gateway does not support backend cancellation; use mode='database' for local-only cancellation")), 
+		return ctx.Error(NewError(ErrKeyManagementOperationFailed,
+			fmt.Errorf("gateway does not support backend cancellation; use mode='database' for local-only cancellation")),
 			http.StatusBadRequest)
 	}
 

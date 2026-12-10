@@ -350,6 +350,69 @@ func (_c *MockBillingService_DeactivateSubscriber_Call) RunAndReturn(run func(ct
 	return _c
 }
 
+// DeactivateSubscriberStrict provides a mock function for the type MockBillingService
+func (_mock *MockBillingService) DeactivateSubscriberStrict(ctx context.Context, userID uint, gatewayType string) error {
+	ret := _mock.Called(ctx, userID, gatewayType)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeactivateSubscriberStrict")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) error); ok {
+		r0 = returnFunc(ctx, userID, gatewayType)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingService_DeactivateSubscriberStrict_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeactivateSubscriberStrict'
+type MockBillingService_DeactivateSubscriberStrict_Call struct {
+	*mock.Call
+}
+
+// DeactivateSubscriberStrict is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID uint
+//   - gatewayType string
+func (_e *MockBillingService_Expecter) DeactivateSubscriberStrict(ctx interface{}, userID interface{}, gatewayType interface{}) *MockBillingService_DeactivateSubscriberStrict_Call {
+	return &MockBillingService_DeactivateSubscriberStrict_Call{Call: _e.mock.On("DeactivateSubscriberStrict", ctx, userID, gatewayType)}
+}
+
+func (_c *MockBillingService_DeactivateSubscriberStrict_Call) Run(run func(ctx context.Context, userID uint, gatewayType string)) *MockBillingService_DeactivateSubscriberStrict_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingService_DeactivateSubscriberStrict_Call) Return(err error) *MockBillingService_DeactivateSubscriberStrict_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingService_DeactivateSubscriberStrict_Call) RunAndReturn(run func(ctx context.Context, userID uint, gatewayType string) error) *MockBillingService_DeactivateSubscriberStrict_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetActiveSubscriber provides a mock function for the type MockBillingService
 func (_mock *MockBillingService) GetActiveSubscriber(ctx context.Context, userID uint, gatewayType string) (*Subscriber, error) {
 	ret := _mock.Called(ctx, userID, gatewayType)

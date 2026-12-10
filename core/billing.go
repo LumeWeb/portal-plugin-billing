@@ -34,6 +34,8 @@ type BillingService interface {
 	CreateOrUpdateSubscriber(ctx context.Context, userID uint, gatewayType, externalID, subscriptionID string, isActive bool, pricingPlanPeriodID *uint, opts ...SubscriberOption) error
 	// DeactivateSubscriber deactivates a subscriber
 	DeactivateSubscriber(ctx context.Context, userID uint, gatewayType string) error
+	// DeactivateSubscriberStrict deactivates a subscriber and returns quota reset failures
+	DeactivateSubscriberStrict(ctx context.Context, userID uint, gatewayType string) error
 	// GetActiveSubscriber returns an active subscriber for the given user and gateway
 	GetActiveSubscriber(ctx context.Context, userID uint, gatewayType string) (*Subscriber, error)
 	// GetSubscriberByExternalID returns a subscriber by external ID and gateway type
