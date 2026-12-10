@@ -42,7 +42,7 @@ func TestBillingService_GetCheckoutUI_Success(t *testing.T) {
 			IsActive: true,
 			IsPublic: true,
 		}, nil)
-		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, uint(1)).Return(paidTestPeriod(1, 42), nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(42)).Return([]*models.PricingPlanPeriod{paidTestPeriod(1, 42)}, nil)
 
 		err := service.RegisterGateway(ctx, mockGateway)
 		if err != nil && !errors.Is(err, gateway.ErrGatewayAlreadyRegistered) {
@@ -85,7 +85,7 @@ func TestBillingService_GetCheckoutUI_DifferentGateways(t *testing.T) {
 		plan := &models.PricingPlan{Model: gorm.Model{ID: 42}, Name: "Test Plan", IsActive: true, IsPublic: true}
 
 		pricingSvc.EXPECT().GetPricingPlan(mock.Anything, uint(42)).Return(plan, nil)
-		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, uint(1)).Return(paidTestPeriod(1, 42), nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(42)).Return([]*models.PricingPlanPeriod{paidTestPeriod(1, 42)}, nil)
 		stripeResponse := &pluginCore.CheckoutUIResponse{SessionID: "sess_stripe", Fragments: []pluginCore.CheckoutUIFragment{{Type: pluginCore.FragmentTypeLink}}}
 		mockStripeGateway.EXPECT().GetCheckoutUI(mock.Anything, uint(1), uint(42), uint(1)).Return(stripeResponse, nil)
 
@@ -94,7 +94,7 @@ func TestBillingService_GetCheckoutUI_DifferentGateways(t *testing.T) {
 		assert.Equal(tb, "sess_stripe", result.SessionID)
 
 		pricingSvc.EXPECT().GetPricingPlan(mock.Anything, uint(42)).Return(plan, nil)
-		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, uint(1)).Return(paidTestPeriod(1, 42), nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(42)).Return([]*models.PricingPlanPeriod{paidTestPeriod(1, 42)}, nil)
 		paypalResponse := &pluginCore.CheckoutUIResponse{SessionID: "sess_paypal", Fragments: []pluginCore.CheckoutUIFragment{{Type: pluginCore.FragmentTypeScript}}}
 		mockPaypalGateway.EXPECT().GetCheckoutUI(mock.Anything, uint(1), uint(42), uint(1)).Return(paypalResponse, nil)
 
@@ -184,7 +184,7 @@ func TestBillingService_GetCheckoutUI_GatewayNotFound(t *testing.T) {
 			IsActive: true,
 			IsPublic: true,
 		}, nil)
-		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, uint(1)).Return(paidTestPeriod(1, 42), nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(42)).Return([]*models.PricingPlanPeriod{paidTestPeriod(1, 42)}, nil)
 
 		result, err := service.GetCheckoutUI(ctx, 1, 42, "nonexistent", 1)
 
@@ -215,7 +215,7 @@ func TestBillingService_GetCheckoutUI_GatewayError(t *testing.T) {
 			IsActive: true,
 			IsPublic: true,
 		}, nil)
-		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, uint(1)).Return(paidTestPeriod(1, 42), nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(42)).Return([]*models.PricingPlanPeriod{paidTestPeriod(1, 42)}, nil)
 
 		result, err := service.GetCheckoutUI(ctx, 1, 42, "stripe", 1)
 
@@ -245,7 +245,7 @@ func TestBillingService_GetCheckoutUI_Response(t *testing.T) {
 			IsActive: true,
 			IsPublic: true,
 		}, nil)
-		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, uint(1)).Return(paidTestPeriod(1, 42), nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(42)).Return([]*models.PricingPlanPeriod{paidTestPeriod(1, 42)}, nil)
 		mockGateway.EXPECT().GetCheckoutUI(mock.Anything, uint(1), uint(42), uint(1)).Return(&pluginCore.CheckoutUIResponse{
 			SessionID: "sess_multi",
 			ExpiresAt: *createTestExpirationTime(),
@@ -297,18 +297,48 @@ func TestBillingService_GetCheckoutUI_FreePeriodRejectedBeforeGateway(t *testing
 			IsActive: true,
 			IsPublic: true,
 		}, nil)
-		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, uint(9)).Return(&models.PricingPlanPeriod{
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(5)).Return([]*models.PricingPlanPeriod{{
 			Model:         gorm.Model{ID: 9},
 			PricingPlanID: 5,
 			Cadence:       "monthly",
 			PriceUSD:      0,
 			QuotaPlanID:   7,
-		}, nil)
+		}}, nil)
 
 		result, err := service.GetCheckoutUI(ctx, 1, 5, "stripe", 9)
 
 		assert.Nil(tb, result)
 		assert.ErrorIs(tb, err, ErrFreePlanNoCheckout)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_GetCheckoutUI_RejectsPeriodOutsidePlan(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		pricingSvc := core.GetService[*pluginCore.MockPricingService](ctx, pluginCore.PRICING_SERVICE)
+
+		freePlan := &models.PricingPlan{Model: gorm.Model{ID: 5}, Name: "Free", IsActive: true, IsPublic: true}
+		paidPlan := &models.PricingPlan{Model: gorm.Model{ID: 6}, Name: "Pro", IsActive: true, IsPublic: true}
+		freePeriod := &models.PricingPlanPeriod{Model: gorm.Model{ID: 9}, PricingPlanID: 5, Cadence: "monthly", PriceUSD: 0, QuotaPlanID: 7}
+		paidPeriod := &models.PricingPlanPeriod{Model: gorm.Model{ID: 11}, PricingPlanID: 6, Cadence: "monthly", PriceUSD: 19.99, QuotaPlanID: 8}
+
+		// A free plan cannot be checked out even when the caller supplies a paid
+		// period belonging to another plan.
+		pricingSvc.EXPECT().GetPricingPlan(mock.Anything, uint(5)).Return(freePlan, nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(5)).Return([]*models.PricingPlanPeriod{freePeriod}, nil)
+		result, err := service.GetCheckoutUI(ctx, 1, 5, "stripe", 11)
+		assert.Nil(tb, result)
+		assert.ErrorIs(tb, err, ErrFreePlanNoCheckout)
+
+		// A paid plan with a foreign free period is a bad request, not a free
+		// plan attempt.
+		pricingSvc.EXPECT().GetPricingPlan(mock.Anything, uint(6)).Return(paidPlan, nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(6)).Return([]*models.PricingPlanPeriod{paidPeriod}, nil)
+		result, err = service.GetCheckoutUI(ctx, 1, 6, "stripe", 9)
+		assert.Nil(tb, result)
+		assert.Error(tb, err)
+		assert.NotErrorIs(tb, err, ErrFreePlanNoCheckout)
+		assert.Contains(tb, err.Error(), "pricing period 9 not found for plan 6")
 	}, getBillingTestOptions())
 }
 
@@ -336,13 +366,13 @@ func TestBillingService_GetCheckoutUI_PaidPeriodReachesGateway(t *testing.T) {
 			IsActive: true,
 			IsPublic: true,
 		}, nil)
-		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, uint(11)).Return(&models.PricingPlanPeriod{
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(6)).Return([]*models.PricingPlanPeriod{{
 			Model:         gorm.Model{ID: 11},
 			PricingPlanID: 6,
 			Cadence:       "monthly",
 			PriceUSD:      19.99,
 			QuotaPlanID:   8,
-		}, nil)
+		}}, nil)
 
 		result, err := service.GetCheckoutUI(ctx, 1, 6, "stripe", 11)
 

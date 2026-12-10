@@ -39,28 +39,52 @@ func (s *BillingServiceDefault) GetCheckoutUI(
 		return nil, fmt.Errorf("plan is not publicly available")
 	}
 
-	// 3. Reject free periods before any gateway is involved. The default quota
-	// plan is already the free tier, and no gateway has a free-activation path.
-	period, err := s.pricingService.GetPricingPlanPeriod(ctx, periodID)
+	// 3. Resolve the period within the requested plan. Checking the price on a
+	// period fetched by ID alone would let a paid period bypass a free plan, or
+	// reject a paid plan with a misleading free-plan error.
+	periods, err := s.pricingService.GetPricingPlanPeriods(ctx, planID)
 	if err != nil {
-		return nil, fmt.Errorf("pricing period not found: %w", err)
+		return nil, fmt.Errorf("failed to load pricing periods: %w", err)
 	}
-	if period.PriceUSD <= 0 {
+
+	periodFound := false
+	periodPriceUSD := 0.0
+	planHasPaidPeriod := false
+	for _, p := range periods {
+		if p.PriceUSD > 0 {
+			planHasPaidPeriod = true
+		}
+		if p.ID == periodID {
+			periodFound = true
+			periodPriceUSD = p.PriceUSD
+		}
+	}
+
+	if !periodFound {
+		if !planHasPaidPeriod {
+			return nil, ErrFreePlanNoCheckout
+		}
+		return nil, fmt.Errorf("pricing period %d not found for plan %d", periodID, planID)
+	}
+
+	// 4. Reject free periods before any gateway is involved. The default quota
+	// plan is already the free tier, and no gateway has a free-activation path.
+	if periodPriceUSD <= 0 {
 		return nil, ErrFreePlanNoCheckout
 	}
 
-	// 4. Resolve gateway type
+	// 5. Resolve gateway type
 	if gatewayType == "" {
 		gatewayType = "stripe" // default for now - could be configurable
 	}
 
-	// 5. Get gateway
+	// 6. Get gateway
 	gateway, err := s.GetGateway(ctx, gatewayType)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get payment gateway: %w", err)
 	}
 
-	// 6. Get checkout UI from gateway
+	// 7. Get checkout UI from gateway
 	checkoutProvider, err := pluginCore.AsCheckoutProvider(gateway)
 	if err != nil {
 		CheckoutUIErrors.WithLabelValues(gatewayType, "interface_not_implemented").Inc()
