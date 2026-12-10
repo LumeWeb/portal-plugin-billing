@@ -524,12 +524,13 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 				}
 
 				// A reset only makes sense if this deactivation actually removed
-				// a paid entitlement. A stale or replayed event with no matching
-				// subscriber row must leave any out-of-band quota plan alone.
+				// a paid entitlement. Paused rows still carry their period, so
+				// measure the period rather than is_active. A stale or replayed
+				// event with no matching row must leave out-of-band plans alone.
 				var paidSubscriptions int64
 				if countErr := tx.WithContext(ctx).
 					Model(&models.Subscriber{}).
-					Where("user_id = ? AND gateway_type = ? AND is_active = ? AND pricing_plan_period_id IS NOT NULL", userID, gatewayType, true).
+					Where("user_id = ? AND gateway_type = ? AND pricing_plan_period_id IS NOT NULL", userID, gatewayType).
 					Count(&paidSubscriptions).Error; countErr != nil {
 					tx.Error = countErr
 					return tx

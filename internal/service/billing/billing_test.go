@@ -843,6 +843,24 @@ func TestBillingService_DeactivateSubscriber_NoMatchingRowDoesNotReset(t *testin
 	}, getBillingTestOptions())
 }
 
+func TestBillingService_DeactivateSubscriber_PausedSubscriptionResetsQuota(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 131, "stripe", "cus_131", "sub_131", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 131).Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
+		err = service.PauseSubscriber(context.Background(), 131, "stripe")
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(131)).Return(nil).Once()
+		err = service.DeactivateSubscriber(context.Background(), 131, "stripe")
+		assert.NoError(tb, err)
+	}, getBillingTestOptions())
+}
+
 func TestBillingService_DeactivateSubscriber_IgnoresStaleActiveRows(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
