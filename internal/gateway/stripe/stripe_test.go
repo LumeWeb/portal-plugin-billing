@@ -2413,3 +2413,22 @@ func TestStripeGateway_GetLogo_EmbeddedFile(t *testing.T) {
 	assert.NotNil(t, logo)
 	assert.True(t, len(logo) > 0, "logo should contain valid SVG data")
 }
+
+func TestStripeGateway_ActivateSubscriptionWithPeriodID_MissingCustomerDoesNotChangeQuota(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		mockQuota, mockUsers, mockBilling, mockPricing := setupMockServices(ctx)
+
+		mockUsers.EXPECT().AccountExists(mock.Anything, TestUserID).Return(true, createTestUser(TestUserID), nil).Once()
+
+		gw := NewWithConfig(ctx.Logger(), ctx, testConfig(), mockQuota, mockUsers, mockBilling, mockPricing, nil)
+		subscription := &stripe.Subscription{ID: TestSubscriptionID}
+
+		err := gw.activateSubscriptionWithPeriodID(ctx, TestUserID, subscription, stripe.Event{}, 200)
+
+		assert.Error(tb, err)
+		assert.Contains(tb, err.Error(), "subscription missing customer id")
+		mockQuota.AssertNotCalled(tb, "AssignUserToPlan", mock.Anything, mock.Anything, mock.Anything)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
+		mockPricing.AssertNotCalled(tb, "GetPricingPlanPeriod", mock.Anything, mock.Anything)
+	})
+}

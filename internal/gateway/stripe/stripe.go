@@ -1742,28 +1742,6 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 		return err
 	}
 
-	// Fetch the pricing plan period to get the quota plan ID
-	period, err := g.pricing.GetPricingPlanPeriod(ctx, pricingPlanPeriodID)
-	if err != nil {
-		g.logger.Error("failed to fetch pricing plan period for quota assignment",
-			zap.Error(err),
-			zap.Uint("pricing_plan_period_id", pricingPlanPeriodID))
-		// Continue without quota assignment - but we still need to track the subscriber
-		period = nil
-	} else if period == nil {
-		g.logger.Warn("pricing plan period not found for quota assignment",
-			zap.Uint("pricing_plan_period_id", pricingPlanPeriodID))
-		// Continue without quota assignment
-		period = nil
-	}
-
-	// Apply the quota plan if the period was found. A lookup failure is logged
-	// above and leaves quota unchanged; a found period with QuotaPlanID == 0
-	// resets the user to the default plan instead of keeping a stale paid plan.
-	if period != nil {
-		g.assignQuotaPlan(ctx, user.ID, period)
-	}
-
 	// Track subscriber in billing service with PricingPlanPeriod ID
 	if subscription.Customer == nil {
 		return fmt.Errorf("subscription missing customer id")
@@ -1781,11 +1759,20 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 			zap.String("subscription_id", subscription.ID))
 	}
 
-	// Fetch the period to get the actual plan ID
-	period, err = g.pricing.GetPricingPlanPeriod(ctx, pricingPlanPeriodID)
+	// Fetch the period only after the subscription has been validated and
+	// tracked. Quota changes are destructive for QuotaPlanID == 0, so a
+	// webhook that aborts before this point must leave the current plan alone.
+	period, err := g.pricing.GetPricingPlanPeriod(ctx, pricingPlanPeriodID)
 	if err != nil {
 		return fmt.Errorf("failed to fetch pricing plan period: %w", err)
 	}
+	if period == nil {
+		return fmt.Errorf("pricing plan period %d not found", pricingPlanPeriodID)
+	}
+
+	// Apply the quota plan after validation. A found period with QuotaPlanID == 0
+	// resets the user to the default plan instead of keeping a stale paid plan.
+	g.assignQuotaPlan(ctx, user.ID, period)
 
 	// Fire subscription active event
 	evt := billingEvent.NewSubscriptionActiveEvent(
