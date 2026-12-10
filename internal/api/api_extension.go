@@ -743,6 +743,9 @@ func (e *APIExtension) handleGetCheckoutUI(c echo.Context) error {
 			zap.Error(err))
 
 		// Map specific errors to appropriate HTTP status codes
+		if errors.Is(err, billingService.ErrFreePlanNoCheckout) {
+			return ctx.Error(NewError(ErrKeyFreePlanNoCheckout, err), http.StatusConflict)
+		}
 		if strings.Contains(err.Error(), "already has an active subscription") {
 			return ctx.Error(NewError(ErrKeyCheckoutSubscriptionActive, err), http.StatusConflict)
 		}

@@ -21,6 +21,7 @@ import (
 	pluginConfig "go.lumeweb.com/portal-plugin-billing/internal/config"
 	billingEvent "go.lumeweb.com/portal-plugin-billing/internal/event"
 	"go.lumeweb.com/portal-plugin-billing/internal/gateway"
+	billingService "go.lumeweb.com/portal-plugin-billing/internal/service/billing"
 	"go.lumeweb.com/portal-plugin-billing/internal/service/pricing"
 	"go.lumeweb.com/portal/core"
 	coreTesting "go.lumeweb.com/portal/core/testing"
@@ -1838,6 +1839,28 @@ func TestHandleGetCheckoutUI_UserAlreadySubscribed(t *testing.T) {
 
 		// Verify - should return 409 Conflict due to active subscription
 		assert.Equal(tb, http.StatusConflict, w.Code)
+	}, getUserAPITestOptions())
+}
+
+func TestHandleGetCheckoutUI_FreePlanRejected(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		ts := setupTest(ctx)
+
+		planID := uint(5)
+
+		ts.userSvc.EXPECT().AccountExists(mock.Anything, uint(1)).Return(true, nil, nil)
+		ts.billingSvc.EXPECT().GetCheckoutUI(mock.Anything, uint(1), planID, "stripe", uint(9)).
+			Return(nil, billingService.ErrFreePlanNoCheckout).Once()
+
+		req := ctx.NewAPIRequest("GET", "/api/account/billing/checkout/ui/"+strconv.Itoa(int(planID))+"?period_id=9", nil)
+		token := coreTesting.CreateTestLoginToken(ctx.T(), ctx, "1")
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+
+		ts.router.ServeHTTP(w, req)
+
+		assert.Equal(tb, http.StatusConflict, w.Code)
+		requireErrorResponse(tb, w, "FreePlanNoCheckout")
 	}, getUserAPITestOptions())
 }
 

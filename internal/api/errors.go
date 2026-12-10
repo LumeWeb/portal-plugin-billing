@@ -70,6 +70,7 @@ const (
 	// Checkout errors
 	ErrKeyCheckoutSubscriptionActive core.ErrorType = "CHECKOUT_SUBSCRIPTION_ACTIVE"
 	ErrKeyCheckoutUIGenerationFailed core.ErrorType = "CHECKOUT_UI_GENERATION_FAILED"
+	ErrKeyFreePlanNoCheckout         core.ErrorType = "FREE_PLAN_NO_CHECKOUT"
 
 	// Management errors
 	ErrKeyManagementCapabilitiesFailed core.ErrorType = "MANAGEMENT_CAPABILITIES_FAILED"
@@ -118,6 +119,7 @@ func init() {
 		ErrKeyNoScheduledCancellation:    {Key: ErrKeyNoScheduledCancellation, Message: "No scheduled cancellation found"},
 		ErrKeyCheckoutSubscriptionActive: {Key: ErrKeyCheckoutSubscriptionActive, Message: "Checkout subscription already active"},
 		ErrKeyCheckoutUIGenerationFailed: {Key: ErrKeyCheckoutUIGenerationFailed, Message: "Failed to generate checkout UI"},
+		ErrKeyFreePlanNoCheckout:         {Key: ErrKeyFreePlanNoCheckout, Message: "The free plan is included by default and does not require checkout"},
 		ErrKeyPaymentGatewayFailed:       {Key: ErrKeyPaymentGatewayFailed, Message: "Failed to get payment gateway"},
 
 		// Webhook errors
@@ -188,6 +190,7 @@ func init() {
 		ErrKeyNoScheduledCancellation:    http.StatusNotFound,
 		ErrKeyCheckoutSubscriptionActive: http.StatusConflict,
 		ErrKeyCheckoutUIGenerationFailed: http.StatusInternalServerError,
+		ErrKeyFreePlanNoCheckout:         http.StatusConflict,
 		ErrKeyPaymentGatewayFailed:       http.StatusInternalServerError,
 
 		// Webhook errors
