@@ -242,11 +242,7 @@ func (h *Handler) HandleCheckout(c echo.Context) error {
 		if balErr != nil {
 			balance = decimal.Zero
 		}
-		return c.JSON(http.StatusOK, pluginCore.X402PaymentResponse{
-			CreditBalance: balance.String(),
-			AmountPaid:    confirmation.Amount.String(),
-			Currency:      confirmation.Currency,
-		})
+		return c.JSON(http.StatusOK, paymentResponse(confirmation, balance.String()))
 	}
 
 	// We won the consume race — we're the sole credit issuer.
@@ -280,18 +276,10 @@ func (h *Handler) HandleCheckout(c echo.Context) error {
 			zap.Uint("user_id", userID),
 			zap.Error(err),
 		)
-		return c.JSON(http.StatusOK, pluginCore.X402PaymentResponse{
-			CreditBalance: "0",
-			AmountPaid:    confirmation.Amount.String(),
-			Currency:      confirmation.Currency,
-		})
+		return c.JSON(http.StatusOK, paymentResponse(confirmation, "0"))
 	}
 
-	response := pluginCore.X402PaymentResponse{
-		CreditBalance: balance.String(),
-		AmountPaid:    confirmation.Amount.String(),
-		Currency:      confirmation.Currency,
-	}
+	response := paymentResponse(confirmation, balance.String())
 
 	// jwtIssuer is always supplied by the API extension (via AuthService.LoginID).
 	// Guard remains for defensive coding (e.g. direct handler construction in tests).
@@ -314,12 +302,40 @@ func (h *Handler) HandleCheckout(c echo.Context) error {
 		Payer:       wallet,
 		Transaction: confirmation.Reference,
 		Network:     x402Payload.Accepted.Network,
+		Amount:      paymentReceived(confirmation).String(),
 	}
 	if settlementJSON, err := json.Marshal(settlement); err == nil {
 		c.Response().Header().Set("PAYMENT-RESPONSE", base64.StdEncoding.EncodeToString(settlementJSON))
 	}
 
 	return c.JSON(http.StatusOK, response)
+}
+
+// paymentReceived returns the amount ATLOS reported as received, falling back
+// to the credited amount for processors that do not populate ReceivedAmount.
+func paymentReceived(confirmation *pluginCore.PaymentConfirmation) decimal.Decimal {
+	if confirmation.ReceivedAmount.IsZero() {
+		return confirmation.Amount
+	}
+	return confirmation.ReceivedAmount
+}
+
+func paymentResponse(confirmation *pluginCore.PaymentConfirmation, balance string) pluginCore.X402PaymentResponse {
+	credited := confirmation.Amount
+	received := paymentReceived(confirmation)
+	currency := confirmation.Currency
+	if currency == "" {
+		currency = "USD"
+	}
+
+	return pluginCore.X402PaymentResponse{
+		CreditBalance:  balance,
+		AmountPaid:     received.String(),
+		CreditedAmount: credited.String(),
+		ReceivedAmount: received.String(),
+		Currency:       currency,
+		Message:        fmt.Sprintf("credited %s %s (received %s %s)", credited.String(), currency, received.String(), currency),
+	}
 }
 
 func (h *Handler) returnChallenge(c echo.Context, ctx context.Context, wallet string, amount decimal.Decimal) error {

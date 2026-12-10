@@ -28,6 +28,7 @@ type x402Nonce struct {
 	GatewayType      string          `gorm:"size:32;not null"`
 	Status           string
 	Reference        string
+	ReceivedAmount   *decimal.Decimal `gorm:"type:decimal(20,10);default:null"`
 	ChallengeAccepts string
 	ExpiresAt        time.Time
 	CreatedAt        time.Time
@@ -422,34 +423,20 @@ func tokenEIP712Version(assetCode string) string {
 }
 
 func (g *AtlosGateway) ConfirmPayment(ctx context.Context, nonce string, expectedAmount decimal.Decimal) (*pluginCore.PaymentConfirmation, error) {
-	// Check for mismatch status first — if ATLOS paid a different amount than
-	// challenged, the webhook sets status to "mismatch". Return a permanent
-	// error so the client stops retrying (funds are captured by ATLOS).
-	var mismatchRecord x402Nonce
-	err := g.coreCtx.DB().WithContext(ctx).
-		Where("nonce = ? AND status = ?", nonce, x402.NonceStatusMismatch).
-		First(&mismatchRecord).Error
-	if err == nil {
-		return nil, fmt.Errorf("payment amount mismatch: expected %s, ATLOS paid a different amount (ref %s)",
-			expectedAmount.String(), mismatchRecord.Reference)
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fmt.Errorf("failed to query mismatch status: %w", err)
-	}
-
 	var record x402Nonce
-	err = g.coreCtx.DB().WithContext(ctx).
+	err := g.coreCtx.DB().WithContext(ctx).
 		Where("nonce = ? AND status = ?", nonce, x402.NonceStatusSettled).
 		First(&record).Error
 	if err == nil {
-		tolerance := decimal.NewFromFloat(0.01)
-		if record.Amount.Sub(expectedAmount).Abs().GreaterThan(tolerance) {
-			return nil, fmt.Errorf("amount mismatch: expected %s, got %s", expectedAmount, record.Amount.String())
+		received := record.Amount
+		if record.ReceivedAmount != nil {
+			received = *record.ReceivedAmount
 		}
 		return &pluginCore.PaymentConfirmation{
-			Amount:    record.Amount,
-			Currency:  "USD",
-			Reference: record.Reference,
+			Amount:         received,
+			ReceivedAmount: received,
+			Currency:       "USD",
+			Reference:      record.Reference,
 		}, nil
 	}
 	// Only fall through to cache on "not found" — other DB errors are transient.
@@ -462,15 +449,13 @@ func (g *AtlosGateway) ConfirmPayment(ctx context.Context, nonce string, expecte
 		return nil, pluginCore.ErrPaymentPending
 	}
 
-	tolerance := decimal.NewFromFloat(0.01)
-	if payment.PaidAmount.Sub(expectedAmount).Abs().GreaterThan(tolerance) {
-		return nil, fmt.Errorf("amount mismatch: expected %s, got %s", expectedAmount, payment.PaidAmount)
-	}
-
+	// Top-ups credit the actual amount ATLOS reported. Swap drift can make
+	// this differ from the challenged/expected amount without invalidating it.
 	return &pluginCore.PaymentConfirmation{
-		Amount:    payment.PaidAmount,
-		Currency:  "USD",
-		Reference: payment.TransactionId,
+		Amount:         payment.PaidAmount,
+		ReceivedAmount: payment.PaidAmount,
+		Currency:       "USD",
+		Reference:      payment.TransactionId,
 	}, nil
 }
 
@@ -541,8 +526,8 @@ func (g *AtlosGateway) nonceFromOrderID(orderID string) string {
 }
 
 func (g *AtlosGateway) handleX402Webhook(ctx context.Context, notification atlos.PostbackNotification) error {
-	// Validate PaidAmount: reject NaN, Inf, or non-positive values that would
-	// corrupt decimal comparisons and ledger entries.
+	// PaidAmount is the fiat value of what actually arrived. Reject only
+	// amounts that cannot be credited to the ledger.
 	if math.IsNaN(notification.PaidAmount) || math.IsInf(notification.PaidAmount, 0) {
 		g.coreCtx.Logger().Error("x402 webhook received invalid PaidAmount (NaN/Inf)",
 			zap.String("order_id", notification.OrderId),
@@ -558,7 +543,7 @@ func (g *AtlosGateway) handleX402Webhook(ctx context.Context, notification atlos
 		return fmt.Errorf("invalid paid amount: must be positive")
 	}
 
-	paidAmount := decimal.NewFromFloat(notification.PaidAmount).Truncate(2)
+	paidAmount := decimal.NewFromFloat(notification.PaidAmount)
 
 	nonce := g.nonceFromOrderID(notification.OrderId)
 	if !g.isX402OrderID(notification.OrderId) {
@@ -568,10 +553,12 @@ func (g *AtlosGateway) handleX402Webhook(ctx context.Context, notification atlos
 		return nil
 	}
 
-	// Load the nonce to verify the paid amount matches the expected amount.
+	// Load the pending top-up. Legacy mismatch records are included so a
+	// retried webhook can still recover a payment that was previously left
+	// uncredited.
 	var record x402Nonce
 	err := g.coreCtx.DB().WithContext(ctx).
-		Where("nonce = ? AND status = ?", nonce, x402.NonceStatusPending).
+		Where("nonce = ? AND status IN ?", nonce, []x402.NonceStatus{x402.NonceStatusPending, x402.NonceStatusMismatch}).
 		First(&record).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -589,32 +576,14 @@ func (g *AtlosGateway) handleX402Webhook(ctx context.Context, notification atlos
 		return nil
 	}
 
-	// Verify paid amount matches the expected amount (within 0.01 tolerance).
-	tolerance := decimal.NewFromFloat(0.01)
-	if record.Amount.Sub(paidAmount).Abs().GreaterThan(tolerance) {
-		g.coreCtx.Logger().Error("x402 webhook paid amount mismatch — recording mismatch",
+	// Swap output can drift from the challenged amount. Credit what actually
+	// arrived instead of discarding the top-up; require no exact match here.
+	if record.Amount.Sub(paidAmount).Abs().GreaterThan(decimal.NewFromFloat(0.01)) {
+		g.coreCtx.Logger().Info("x402 top-up amount differs from requested amount; crediting actual received amount",
 			zap.String("nonce", nonce),
-			zap.String("expected", record.Amount.String()),
-			zap.String("paid", paidAmount.String()),
+			zap.String("expected_amount", record.Amount.String()),
+			zap.String("received_amount", paidAmount.String()),
 		)
-		// Mark the nonce as mismatched so ConfirmPayment returns a permanent
-		// error instead of ErrPaymentPending forever. Returning nil acks the
-		// webhook so ATLOS doesn't retry indefinitely.
-		if err := g.coreCtx.DB().WithContext(ctx).
-			Model(&x402Nonce{}).
-			Where("nonce = ? AND status = ?", nonce, x402.NonceStatusPending).
-			Updates(map[string]interface{}{
-				"status":    x402.NonceStatusMismatch,
-				"reference": notification.TransactionId,
-			}).Error; err != nil {
-			g.coreCtx.Logger().Error("failed to record amount mismatch in DB",
-				zap.String("nonce", nonce),
-				zap.Error(err),
-			)
-			// Return error so ATLOS retries — the record needs to be updated.
-			return fmt.Errorf("failed to record amount mismatch: %w", err)
-		}
-		return nil
 	}
 
 	// Use a transaction to atomically settle the nonce. Credit issuance uses
@@ -624,15 +593,16 @@ func (g *AtlosGateway) handleX402Webhook(ctx context.Context, notification atlos
 	//   1. The idempotency key (x402-{nonce}) prevents double-credit on retry.
 	//   2. If tx.Commit fails after credit, the nonce stays pending. ATLOS
 	//      retries the webhook, the idempotency key blocks the second credit,
-	//      and the WHERE status='pending' guard blocks the second settle.
+	//      and the WHERE status guard blocks the second settle.
 	//   3. If IssueCreditWithIdempotency fails, tx.Rollback undoes the settle.
 	tx := g.coreCtx.DB().WithContext(ctx).Begin()
 	result := tx.Model(&x402Nonce{}).
-		Where("nonce = ? AND status = ?", nonce, x402.NonceStatusPending).
+		Where("nonce = ? AND status IN ?", nonce, []x402.NonceStatus{x402.NonceStatusPending, x402.NonceStatusMismatch}).
 		Updates(map[string]interface{}{
-			"status":     x402.NonceStatusSettled,
-			"settled_at": time.Now(),
-			"reference":  notification.TransactionId,
+			"status":          x402.NonceStatusSettled,
+			"settled_at":      time.Now(),
+			"reference":       notification.TransactionId,
+			"received_amount": paidAmount,
 		})
 	if result.Error != nil {
 		tx.Rollback()
@@ -667,7 +637,7 @@ func (g *AtlosGateway) handleX402Webhook(ctx context.Context, notification atlos
 		paidAmount,
 		pluginCore.ReferenceTypeX402Payment,
 		fmt.Sprintf("x402-%s", nonce),
-		fmt.Sprintf("x402 payment for nonce %s", nonce),
+		fmt.Sprintf("x402 top-up for nonce %s", nonce),
 		0,
 	); err != nil {
 		tx.Rollback()
@@ -697,10 +667,12 @@ func (g *AtlosGateway) handleX402Webhook(ctx context.Context, notification atlos
 		PaidAt:        time.Now(),
 	})
 
-	g.coreCtx.Logger().Info("x402 payment settled",
+	g.coreCtx.Logger().Info("x402 top-up settled",
 		zap.String("nonce", nonce),
 		zap.String("transaction_id", notification.TransactionId),
-		zap.String("paid_amount", paidAmount.String()),
+		zap.String("expected_amount", record.Amount.String()),
+		zap.String("credited_amount", paidAmount.String()),
+		zap.String("received_amount", paidAmount.String()),
 	)
 
 	return nil

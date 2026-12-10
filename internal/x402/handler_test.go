@@ -437,11 +437,16 @@ func TestHandleCheckout_WithPaymentSignature_ExistingUser_CreditsIssued(t *testi
 
 	gateway := &mockPaymentAddressProvider{}
 	gateway.On("ConfirmPayment", mock.Anything, nonce, mock.Anything).
-		Return(&pluginCore.PaymentConfirmation{Amount: decimal.NewFromFloat(5.00), Currency: "USD", Reference: "tx-123"}, nil)
+		Return(&pluginCore.PaymentConfirmation{
+			Amount:         decimal.NewFromFloat(5.03),
+			ReceivedAmount: decimal.NewFromFloat(5.03),
+			Currency:       "USD",
+			Reference:      "tx-123",
+		}, nil)
 	billingSvc.On("GetGateway", mock.Anything, "atlos").Return(gateway, nil)
 
 	creditSvc.On("IssueCreditWithIdempotency", mock.Anything, uint64(42), pluginCore.TransactionTypeCharge,
-		decimal.NewFromFloat(5.00), pluginCore.ReferenceTypeX402Payment, "x402-"+nonce, mock.Anything, uint64(42)).Return(nil)
+		decimal.NewFromFloat(5.03), pluginCore.ReferenceTypeX402Payment, "x402-"+nonce, mock.Anything, uint64(42)).Return(nil)
 	userSvc.On("UpdateAccountInfo", mock.Anything, uint(42), map[string]interface{}{"verified": true}).Return(nil).Maybe()
 	userSvc.On("KeyIdentityExists", mock.Anything, "ethereum", strings.ToLower(wallet)).Return(true, &models.KeyIdentity{}, nil).Maybe()
 	userSvc.On("AddKeyIdentity", mock.Anything, uint(42), "ethereum", strings.ToLower(wallet), mock.Anything).Return(nil).Maybe()
@@ -462,7 +467,11 @@ func TestHandleCheckout_WithPaymentSignature_ExistingUser_CreditsIssued(t *testi
 	require.NoError(t, err)
 	assert.Equal(t, testTokenValue(), response.Token)
 	assert.Equal(t, "10", response.CreditBalance)
-	assert.Equal(t, "5", response.AmountPaid)
+	assert.Equal(t, "5.03", response.AmountPaid)
+	assert.Equal(t, "5.03", response.CreditedAmount)
+	assert.Equal(t, "5.03", response.ReceivedAmount)
+	assert.Contains(t, response.Message, "credited 5.03 USD")
+	assert.Contains(t, response.Message, "received 5.03 USD")
 }
 
 func TestHandleCheckout_WithPaymentSignature_NewUser_AnonAccountCreated(t *testing.T) {
