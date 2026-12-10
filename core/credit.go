@@ -106,8 +106,9 @@ const (
 	ReferenceTypeX402Payment   = "x402.payment" // x402 wire protocol payment via ATLOS
 
 	// System-generated reference types
-	ReferenceTypeManual = "manual" // For admin-created manual adjustments
-	ReferenceTypeUsage  = "usage"  // For usage-based consumption entries
+	ReferenceTypeSubscriptionRenewal = "subscription.renewal" // Prepaid subscription renewal debit
+	ReferenceTypeManual              = "manual"               // For admin-created manual adjustments
+	ReferenceTypeUsage               = "usage"                // For usage-based consumption entries
 )
 
 // TransactionType constants identify different transaction categories

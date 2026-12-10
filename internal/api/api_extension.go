@@ -501,7 +501,7 @@ func (e *APIExtension) Configure(gRouter router.Router, accessSvc core.AccessSer
 		router.NewRoute(http.MethodGet, "/api/account/billing/balance", e.handleGetBalance,
 			router.WithSwagger(
 				router.WithSummary("Get Current User's Credit Balance"),
-				router.WithDescription("Returns the authenticated user's current credit balance. Positive balance indicates available credits, negative balance indicates outstanding dues."),
+				router.WithDescription("Returns the authenticated user's current credit balance and, when a priced subscription is active, how many upcoming billing periods that balance covers. Positive balance indicates available credits, negative balance indicates outstanding dues."),
 				router.WithTags("Billing"),
 				router.WithSuccessResponse(http.StatusOK, "Balance retrieved successfully",
 					router.WithJSONContent(dto.BalanceResponse{})),

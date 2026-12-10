@@ -350,6 +350,210 @@ func (_c *MockBillingService_DeactivateSubscriber_Call) RunAndReturn(run func(ct
 	return _c
 }
 
+// DeactivateExpiredSubscriber provides a mock function for the type MockBillingService
+func (_mock *MockBillingService) DeactivateExpiredSubscriber(ctx context.Context, subscriberID uint, gatewayType string, now time.Time) (bool, error) {
+	ret := _mock.Called(ctx, subscriberID, gatewayType, now)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeactivateExpiredSubscriber")
+	}
+
+	var r0 bool
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, time.Time) (bool, error)); ok {
+		return returnFunc(ctx, subscriberID, gatewayType, now)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, time.Time) bool); ok {
+		r0 = returnFunc(ctx, subscriberID, gatewayType, now)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, string, time.Time) error); ok {
+		r1 = returnFunc(ctx, subscriberID, gatewayType, now)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingService_DeactivateExpiredSubscriber_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeactivateExpiredSubscriber'
+type MockBillingService_DeactivateExpiredSubscriber_Call struct {
+	*mock.Call
+}
+
+// DeactivateExpiredSubscriber is a helper method to define mock.On call
+//   - ctx context.Context
+//   - subscriberID uint
+//   - gatewayType string
+//   - now time.Time
+func (_e *MockBillingService_Expecter) DeactivateExpiredSubscriber(ctx any, subscriberID any, gatewayType any, now any) *MockBillingService_DeactivateExpiredSubscriber_Call {
+	return &MockBillingService_DeactivateExpiredSubscriber_Call{Call: _e.mock.On("DeactivateExpiredSubscriber", ctx, subscriberID, gatewayType, now)}
+}
+
+func (_c *MockBillingService_DeactivateExpiredSubscriber_Call) Run(run func(ctx context.Context, subscriberID uint, gatewayType string, now time.Time)) *MockBillingService_DeactivateExpiredSubscriber_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 time.Time
+		if args[3] != nil {
+			arg3 = args[3].(time.Time)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingService_DeactivateExpiredSubscriber_Call) Return(deactivated bool, err error) *MockBillingService_DeactivateExpiredSubscriber_Call {
+	_c.Call.Return(deactivated, err)
+	return _c
+}
+
+func (_c *MockBillingService_DeactivateExpiredSubscriber_Call) RunAndReturn(run func(ctx context.Context, subscriberID uint, gatewayType string, now time.Time) (bool, error)) *MockBillingService_DeactivateExpiredSubscriber_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeactivateSubscriberByID provides a mock function for the type MockBillingService
+func (_mock *MockBillingService) DeactivateSubscriberByID(ctx context.Context, subscriberID uint, gatewayType string) error {
+	ret := _mock.Called(ctx, subscriberID, gatewayType)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeactivateSubscriberByID")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) error); ok {
+		r0 = returnFunc(ctx, subscriberID, gatewayType)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingService_DeactivateSubscriberByID_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeactivateSubscriberByID'
+type MockBillingService_DeactivateSubscriberByID_Call struct {
+	*mock.Call
+}
+
+// DeactivateSubscriberByID is a helper method to define mock.On call
+//   - ctx context.Context
+//   - subscriberID uint
+//   - gatewayType string
+func (_e *MockBillingService_Expecter) DeactivateSubscriberByID(ctx any, subscriberID any, gatewayType any) *MockBillingService_DeactivateSubscriberByID_Call {
+	return &MockBillingService_DeactivateSubscriberByID_Call{Call: _e.mock.On("DeactivateSubscriberByID", ctx, subscriberID, gatewayType)}
+}
+
+func (_c *MockBillingService_DeactivateSubscriberByID_Call) Run(run func(ctx context.Context, subscriberID uint, gatewayType string)) *MockBillingService_DeactivateSubscriberByID_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingService_DeactivateSubscriberByID_Call) Return(err error) *MockBillingService_DeactivateSubscriberByID_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingService_DeactivateSubscriberByID_Call) RunAndReturn(run func(ctx context.Context, subscriberID uint, gatewayType string) error) *MockBillingService_DeactivateSubscriberByID_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeactivateSubscriberStrict provides a mock function for the type MockBillingService
+func (_mock *MockBillingService) DeactivateSubscriberStrict(ctx context.Context, userID uint, gatewayType string) error {
+	ret := _mock.Called(ctx, userID, gatewayType)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeactivateSubscriberStrict")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) error); ok {
+		r0 = returnFunc(ctx, userID, gatewayType)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingService_DeactivateSubscriberStrict_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeactivateSubscriberStrict'
+type MockBillingService_DeactivateSubscriberStrict_Call struct {
+	*mock.Call
+}
+
+// DeactivateSubscriberStrict is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID uint
+//   - gatewayType string
+func (_e *MockBillingService_Expecter) DeactivateSubscriberStrict(ctx interface{}, userID interface{}, gatewayType interface{}) *MockBillingService_DeactivateSubscriberStrict_Call {
+	return &MockBillingService_DeactivateSubscriberStrict_Call{Call: _e.mock.On("DeactivateSubscriberStrict", ctx, userID, gatewayType)}
+}
+
+func (_c *MockBillingService_DeactivateSubscriberStrict_Call) Run(run func(ctx context.Context, userID uint, gatewayType string)) *MockBillingService_DeactivateSubscriberStrict_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingService_DeactivateSubscriberStrict_Call) Return(err error) *MockBillingService_DeactivateSubscriberStrict_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingService_DeactivateSubscriberStrict_Call) RunAndReturn(run func(ctx context.Context, userID uint, gatewayType string) error) *MockBillingService_DeactivateSubscriberStrict_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetActiveSubscriber provides a mock function for the type MockBillingService
 func (_mock *MockBillingService) GetActiveSubscriber(ctx context.Context, userID uint, gatewayType string) (*Subscriber, error) {
 	ret := _mock.Called(ctx, userID, gatewayType)
@@ -697,6 +901,86 @@ func (_c *MockBillingService_GetConfig_Call) Return(v any, err error) *MockBilli
 }
 
 func (_c *MockBillingService_GetConfig_Call) RunAndReturn(run func() (any, error)) *MockBillingService_GetConfig_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetExpiredSubscriptions provides a mock function for the type MockBillingService
+func (_mock *MockBillingService) GetExpiredSubscriptions(ctx context.Context, now time.Time, afterID uint, limit int) ([]Subscriber, error) {
+	ret := _mock.Called(ctx, now, afterID, limit)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetExpiredSubscriptions")
+	}
+
+	var r0 []Subscriber
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, time.Time, uint, int) ([]Subscriber, error)); ok {
+		return returnFunc(ctx, now, afterID, limit)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, time.Time, uint, int) []Subscriber); ok {
+		r0 = returnFunc(ctx, now, afterID, limit)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]Subscriber)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, time.Time, uint, int) error); ok {
+		r1 = returnFunc(ctx, now, afterID, limit)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingService_GetExpiredSubscriptions_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetExpiredSubscriptions'
+type MockBillingService_GetExpiredSubscriptions_Call struct {
+	*mock.Call
+}
+
+// GetExpiredSubscriptions is a helper method to define mock.On call
+//   - ctx context.Context
+//   - now time.Time
+//   - afterID uint
+//   - limit int
+func (_e *MockBillingService_Expecter) GetExpiredSubscriptions(ctx any, now any, afterID any, limit any) *MockBillingService_GetExpiredSubscriptions_Call {
+	return &MockBillingService_GetExpiredSubscriptions_Call{Call: _e.mock.On("GetExpiredSubscriptions", ctx, now, afterID, limit)}
+}
+
+func (_c *MockBillingService_GetExpiredSubscriptions_Call) Run(run func(ctx context.Context, now time.Time, afterID uint, limit int)) *MockBillingService_GetExpiredSubscriptions_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 time.Time
+		if args[1] != nil {
+			arg1 = args[1].(time.Time)
+		}
+		var arg2 uint
+		if args[2] != nil {
+			arg2 = args[2].(uint)
+		}
+		var arg3 int
+		if args[3] != nil {
+			arg3 = args[3].(int)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingService_GetExpiredSubscriptions_Call) Return(subscribers []Subscriber, err error) *MockBillingService_GetExpiredSubscriptions_Call {
+	_c.Call.Return(subscribers, err)
+	return _c
+}
+
+func (_c *MockBillingService_GetExpiredSubscriptions_Call) RunAndReturn(run func(ctx context.Context, now time.Time, afterID uint, limit int) ([]Subscriber, error)) *MockBillingService_GetExpiredSubscriptions_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1704,6 +1988,69 @@ func (_c *MockBillingService_Logger_Call) RunAndReturn(run func() *core.Logger) 
 	return _c
 }
 
+// MarkSubscriberPastDue provides a mock function for the type MockBillingService
+func (_mock *MockBillingService) MarkSubscriberPastDue(ctx context.Context, userID uint, gatewayType string) error {
+	ret := _mock.Called(ctx, userID, gatewayType)
+
+	if len(ret) == 0 {
+		panic("no return value specified for MarkSubscriberPastDue")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) error); ok {
+		r0 = returnFunc(ctx, userID, gatewayType)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockBillingService_MarkSubscriberPastDue_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'MarkSubscriberPastDue'
+type MockBillingService_MarkSubscriberPastDue_Call struct {
+	*mock.Call
+}
+
+// MarkSubscriberPastDue is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID uint
+//   - gatewayType string
+func (_e *MockBillingService_Expecter) MarkSubscriberPastDue(ctx any, userID any, gatewayType any) *MockBillingService_MarkSubscriberPastDue_Call {
+	return &MockBillingService_MarkSubscriberPastDue_Call{Call: _e.mock.On("MarkSubscriberPastDue", ctx, userID, gatewayType)}
+}
+
+func (_c *MockBillingService_MarkSubscriberPastDue_Call) Run(run func(ctx context.Context, userID uint, gatewayType string)) *MockBillingService_MarkSubscriberPastDue_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingService_MarkSubscriberPastDue_Call) Return(err error) *MockBillingService_MarkSubscriberPastDue_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockBillingService_MarkSubscriberPastDue_Call) RunAndReturn(run func(ctx context.Context, userID uint, gatewayType string) error) *MockBillingService_MarkSubscriberPastDue_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // PauseSubscriber provides a mock function for the type MockBillingService
 func (_mock *MockBillingService) PauseSubscriber(ctx context.Context, userID uint, gatewayType string) error {
 	ret := _mock.Called(ctx, userID, gatewayType)
@@ -1889,6 +2236,80 @@ func (_c *MockBillingService_RegisterGateway_Call) Return(err error) *MockBillin
 }
 
 func (_c *MockBillingService_RegisterGateway_Call) RunAndReturn(run func(ctx context.Context, gateway PaymentGateway) error) *MockBillingService_RegisterGateway_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RenewSubscriptionFromBalance provides a mock function for the type MockBillingService
+func (_mock *MockBillingService) RenewSubscriptionFromBalance(ctx context.Context, subscriberID uint, now time.Time) (*SubscriptionRenewalResult, error) {
+	ret := _mock.Called(ctx, subscriberID, now)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RenewSubscriptionFromBalance")
+	}
+
+	var r0 *SubscriptionRenewalResult
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, time.Time) (*SubscriptionRenewalResult, error)); ok {
+		return returnFunc(ctx, subscriberID, now)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, time.Time) *SubscriptionRenewalResult); ok {
+		r0 = returnFunc(ctx, subscriberID, now)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*SubscriptionRenewalResult)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, time.Time) error); ok {
+		r1 = returnFunc(ctx, subscriberID, now)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockBillingService_RenewSubscriptionFromBalance_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RenewSubscriptionFromBalance'
+type MockBillingService_RenewSubscriptionFromBalance_Call struct {
+	*mock.Call
+}
+
+// RenewSubscriptionFromBalance is a helper method to define mock.On call
+//   - ctx context.Context
+//   - subscriberID uint
+//   - now time.Time
+func (_e *MockBillingService_Expecter) RenewSubscriptionFromBalance(ctx any, subscriberID any, now any) *MockBillingService_RenewSubscriptionFromBalance_Call {
+	return &MockBillingService_RenewSubscriptionFromBalance_Call{Call: _e.mock.On("RenewSubscriptionFromBalance", ctx, subscriberID, now)}
+}
+
+func (_c *MockBillingService_RenewSubscriptionFromBalance_Call) Run(run func(ctx context.Context, subscriberID uint, now time.Time)) *MockBillingService_RenewSubscriptionFromBalance_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 time.Time
+		if args[2] != nil {
+			arg2 = args[2].(time.Time)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockBillingService_RenewSubscriptionFromBalance_Call) Return(subscriptionRenewalResult *SubscriptionRenewalResult, err error) *MockBillingService_RenewSubscriptionFromBalance_Call {
+	_c.Call.Return(subscriptionRenewalResult, err)
+	return _c
+}
+
+func (_c *MockBillingService_RenewSubscriptionFromBalance_Call) RunAndReturn(run func(ctx context.Context, subscriberID uint, now time.Time) (*SubscriptionRenewalResult, error)) *MockBillingService_RenewSubscriptionFromBalance_Call {
 	_c.Call.Return(run)
 	return _c
 }

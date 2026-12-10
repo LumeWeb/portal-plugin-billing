@@ -129,6 +129,7 @@ func TestBillingService_GetPausedSubscription_CancelledSubscription(t *testing.T
 		err = service.PauseSubscriber(context.Background(), 103, "stripe")
 		require.NoError(tb, err)
 
+		expectQuotaResetMaybe(ctx, 103)
 		err = service.DeactivateSubscriber(context.Background(), 103, "stripe")
 		require.NoError(tb, err)
 

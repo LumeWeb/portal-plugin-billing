@@ -234,20 +234,20 @@ var (
 
 // AtlosGateway implements the PaymentGateway interface for ATLOS payment widget
 type AtlosGateway struct {
-	coreCtx            core.Context
-	config             config.AtlosConfig
-	http               core.HTTPService
-	quota              quotaCore.QuotaService
-	users              core.UserService
-	billing            pluginCore.BillingService
-	pricing            pluginCore.PricingService
-	credit             pluginCore.CreditService
-	webhookCache       *WebhookNonceCache // x402 payment lookup cache
+	coreCtx      core.Context
+	config       config.AtlosConfig
+	http         core.HTTPService
+	quota        quotaCore.QuotaService
+	users        core.UserService
+	billing      pluginCore.BillingService
+	pricing      pluginCore.PricingService
+	credit       pluginCore.CreditService
+	webhookCache *WebhookNonceCache // x402 payment lookup cache
 
-	supportedAssetsMux     sync.RWMutex
+	supportedAssetsMux      sync.RWMutex
 	supportedAssetsFetchMux sync.Mutex // prevents stampede on cache expiry
-	supportedAssets        []pluginCore.SupportedAsset
-	supportedAssetsAt      time.Time
+	supportedAssets         []pluginCore.SupportedAsset
+	supportedAssetsAt       time.Time
 }
 
 const supportedAssetsTTL = 5 * time.Minute
@@ -273,7 +273,6 @@ func New(
 		pricing:      pricing,
 		credit:       credit,
 		webhookCache: NewWebhookNonceCache(),
-
 	}
 }
 
@@ -571,6 +570,33 @@ func (g *AtlosGateway) executeScheduledCancel(ctx context.Context, userID uint, 
 	}, nil
 }
 
+// selectCancellationSubscriber picks the ATLOS row a reconciliation run should
+// act on: a due cancellation is preferred, and an active row wins ties. A
+// future-only row is returned so the caller can skip it explicitly.
+func selectCancellationSubscriber(subscribers []pluginCore.Subscriber, now time.Time) *pluginCore.Subscriber {
+	var dueSubscriber *pluginCore.Subscriber
+	var futureSubscriber *pluginCore.Subscriber
+	for i := range subscribers {
+		candidate := &subscribers[i]
+		if candidate.GatewayType != GatewayID || candidate.WillCancelAt == nil {
+			continue
+		}
+		if candidate.WillCancelAt.After(now) {
+			if futureSubscriber == nil || (!futureSubscriber.IsActive && candidate.IsActive) {
+				futureSubscriber = candidate
+			}
+			continue
+		}
+		if dueSubscriber == nil || (!dueSubscriber.IsActive && candidate.IsActive) {
+			dueSubscriber = candidate
+		}
+	}
+	if dueSubscriber != nil {
+		return dueSubscriber
+	}
+	return futureSubscriber
+}
+
 // ReconcileCancellation handles pending subscription cancellations that were scheduled
 // for a future date. This is called by the cancellation reconciliation cron job when
 // WillCancelAt has been reached. For ATLOS, we need to:
@@ -582,20 +608,19 @@ func (g *AtlosGateway) ReconcileCancellation(ctx context.Context, userID uint) e
 	ctx, span := core.TraceMethod(ctx, "AtlosGateway.ReconcileCancellation")
 	defer span.End()
 
-	// Get active subscriber
-	subscriber, err := g.billing.GetActiveSubscription(ctx, userID)
+	// Reconciliation needs the stored row, not an entitlement check: the
+	// billing period has typically already passed by the time the scheduled
+	// cancellation is reconciled. Prefer the due row, then an active row.
+	now := time.Now().UTC()
+	subscribers, err := g.billing.GetSubscribersByUserID(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("failed to get active subscription: %w", err)
+		return fmt.Errorf("failed to load subscriber: %w", err)
 	}
-	if subscriber == nil || subscriber.GatewayType != GatewayID {
-		return fmt.Errorf("no active ATLOS subscription found for user %d", userID)
-	}
-
-	if subscriber.WillCancelAt == nil {
+	subscriber := selectCancellationSubscriber(subscribers, now)
+	if subscriber == nil {
 		return fmt.Errorf("subscriber does not have a scheduled cancellation date")
 	}
 
-	now := time.Now().UTC()
 	if subscriber.WillCancelAt.After(now) {
 		g.coreCtx.Logger().Debug("Scheduled cancellation date is in the future, skipping",
 			zap.Uint("user_id", userID),
@@ -674,8 +699,9 @@ func (g *AtlosGateway) ReconcileCancellation(ctx context.Context, userID uint) e
 		return err
 	}
 
-	// Deactivate subscriber and mark as cancelled
-	if err := g.billing.DeactivateSubscriber(ctx, userID, GatewayID); err != nil {
+	// Deactivate only the reconciled row; a newer subscription for the same
+	// user must keep its entitlement.
+	if err := g.billing.DeactivateSubscriberByID(ctx, subscriber.ID, GatewayID); err != nil {
 		return fmt.Errorf("failed to deactivate subscriber: %w", err)
 	}
 

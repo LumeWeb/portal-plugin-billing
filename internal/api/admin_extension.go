@@ -1849,13 +1849,19 @@ func (e *AdminExtension) handleCancelUserSubscription(c echo.Context) error {
 	// Handle database-only cancellation
 	isDatabaseMode := request.Mode != nil && *request.Mode == dto.CancellationModeDatabase
 	if isDatabaseMode {
-		// Cancel directly in the database
-		if err := e.billingService.DeactivateSubscriber(reqCtx, uint(userID), sub.GatewayType); err != nil {
+		// Cancel directly in the database. A quota reset failure happens after
+		// the deactivation commits, so report the completed cancellation with a
+		// warning instead of a 500 that makes the operator think nothing changed.
+		var quotaResetErr error
+		if err := e.billingService.DeactivateSubscriberStrict(reqCtx, uint(userID), sub.GatewayType); err != nil {
 			e.Logger().Error("failed to cancel subscription in database",
 				zap.Uint("user_id", uint(userID)),
 				zap.String("gateway_type", sub.GatewayType),
 				zap.Error(err))
-			return ctx.Error(NewError(ErrKeyManagementOperationFailed, fmt.Errorf("failed to cancel subscription: %w", err)), http.StatusInternalServerError)
+			if !errors.Is(err, pluginCore.ErrDeactivationQuotaReset) {
+				return ctx.Error(NewError(ErrKeyManagementOperationFailed, fmt.Errorf("failed to cancel subscription: %w", err)), http.StatusInternalServerError)
+			}
+			quotaResetErr = err
 		}
 
 		// Return success response with completed status
@@ -1865,6 +1871,9 @@ func (e *AdminExtension) handleCancelUserSubscription(c echo.Context) error {
 			Status:        string(pluginCore.CancellationStatusCompleted),
 			EffectiveTime: &now,
 			CanAbort:      false,
+		}
+		if quotaResetErr != nil {
+			result.ErrorMessage = quotaResetErr.Error()
 		}
 		response := dto.ManagementResultResponse{}
 		if err := response.FromModel(result); err != nil {
@@ -1902,8 +1911,8 @@ func (e *AdminExtension) handleCancelUserSubscription(c echo.Context) error {
 	// Check if gateway supports admin backend cancellation
 	supported, exists := capabilities.AdminOperations[pluginCore.OperationCancel]
 	if !exists || !supported {
-		return ctx.Error(NewError(ErrKeyManagementOperationFailed, 
-			fmt.Errorf("gateway does not support backend cancellation; use mode='database' for local-only cancellation")), 
+		return ctx.Error(NewError(ErrKeyManagementOperationFailed,
+			fmt.Errorf("gateway does not support backend cancellation; use mode='database' for local-only cancellation")),
 			http.StatusBadRequest)
 	}
 

@@ -1,16 +1,20 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/samber/lo"
+	"github.com/shopspring/decimal"
 	"go.lumeweb.com/httputil"
 	pluginCore "go.lumeweb.com/portal-plugin-billing/core"
 	"go.lumeweb.com/portal-plugin-billing/internal/api/dto"
 	"go.lumeweb.com/portal-plugin-billing/internal/db/models"
 	"go.lumeweb.com/portal-plugin-billing/pkg/ledger"
+	"go.lumeweb.com/portal-plugin-billing/pkg/subscription"
 	"go.lumeweb.com/queryutil"
 	queryutilHTTP "go.lumeweb.com/queryutil/http"
 	"go.uber.org/zap"
@@ -326,8 +330,77 @@ func (e *APIExtension) handleGetBalance(c echo.Context) error {
 		Balance: balance,
 	}
 
-	var resp dto.BalanceResponse
-	return httputil.EncodeResponse(ctx, balanceView, &resp)
+	resp := dto.BalanceResponse{UserID: balanceView.UserID, Balance: balanceView.Balance}
+	resp.Coverage = e.buildBalanceCoverage(reqCtx, uint64(userID), balance, time.Now().UTC())
+
+	return ctx.JSON(http.StatusOK, resp)
+}
+
+// buildBalanceCoverage reports how many upcoming periods the balance can pay
+// for. Missing subscription or pricing data means there is nothing to cover.
+func (e *APIExtension) buildBalanceCoverage(ctx context.Context, userID uint64, balance decimal.Decimal, now time.Time) *dto.BalanceCoverage {
+	if e.billingService == nil || e.pricingService == nil {
+		return nil
+	}
+
+	subscriber, err := e.billingService.GetActiveSubscription(ctx, uint(userID))
+	if err != nil || subscriber == nil || subscriber.PricingPlanPeriodID == nil {
+		return nil
+	}
+	if subscriber.WillCancelAt != nil {
+		return nil
+	}
+	// Gateway-managed renewals are charged by the gateway, not from the
+	// prepaid ledger, so a coverage preview would be misleading.
+	if subscriber.SubscriptionID != "" || subscriber.ExternalID != "" {
+		return nil
+	}
+
+	period, err := e.pricingService.GetPricingPlanPeriod(ctx, *subscriber.PricingPlanPeriodID)
+	if err != nil || period == nil {
+		return nil
+	}
+
+	price := decimal.NewFromFloat(period.PriceUSD)
+	if !price.GreaterThan(decimal.Zero) {
+		return nil
+	}
+	if err := ledger.GetGlobalRegistry().ValidateAmount(pluginCore.TransactionTypeTime, price); err != nil {
+		return nil
+	}
+
+	nextRenewalAt := now
+	if subscriber.BillingPeriodEnd != nil && subscriber.BillingPeriodEnd.After(now) {
+		nextRenewalAt = *subscriber.BillingPeriodEnd
+	}
+
+	coverage := &dto.BalanceCoverage{
+		CoversNextRenewal: balance.GreaterThanOrEqual(price),
+		NextRenewalAt:     &nextRenewalAt,
+		RenewalAmount:     &price,
+	}
+
+	const maxCoveragePeriods int64 = 1000
+	periods := balance.Div(price).Floor().IntPart()
+	if periods <= 0 {
+		return coverage
+	}
+	if periods > maxCoveragePeriods {
+		periods = maxCoveragePeriods
+	}
+	coverage.PeriodsCovered = int(periods)
+
+	start := nextRenewalAt
+	for i := int64(0); i < periods; i++ {
+		end, err := subscription.CalculatePeriodEnd(start, subscription.Cadence(period.Cadence), period.RollingDays)
+		if err != nil {
+			break
+		}
+		start = end
+	}
+	coverage.CoveredUntil = &start
+
+	return coverage
 }
 
 // handleListUserCredits returns the authenticated user's credit history

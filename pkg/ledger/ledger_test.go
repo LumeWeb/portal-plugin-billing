@@ -228,6 +228,93 @@ func TestIssueIdempotentCredit_DuplicateSkipped(t *testing.T) {
 	mockRepo.AssertNotCalled(t, "CreateCredit", mock.Anything, mock.Anything)
 }
 
+func TestDebitCreditWithIdempotency_NewDebit(t *testing.T) {
+	ctx := context.Background()
+	mockRepo := new(MockCreditRepository)
+	registry := NewRegistry()
+
+	err := registry.RegisterType("debit_type", DebitDirection,
+		decimal.NewFromInt(1), decimal.NewFromInt(1000), "Debit type")
+	require.NoError(t, err)
+
+	ledgerService := NewLedger(mockRepo, registry)
+
+	userID := uint64(12345)
+	amount := decimal.NewFromInt(50)
+	referenceID := uuid.New().String()
+	idempotencyKey := "renewal-key-123"
+	metadata := CreditMetadata{
+		Description: "Test debit",
+		CreatedBy:   67890,
+	}
+
+	mockRepo.On("GetCreditsByReference", ctx, referenceID, "").Return([]Credit{}, nil)
+	mockRepo.On("CreateCredit", ctx, mock.MatchedBy(func(c *Credit) bool {
+		key, ok := c.Metadata["idempotency_key"].(string)
+		return ok && key == idempotencyKey && c.Direction == "debit"
+	})).Return(nil)
+
+	err = ledgerService.DebitCreditWithIdempotency(ctx, userID, amount, "debit_type", referenceID,
+		"", idempotencyKey, metadata)
+
+	assert.NoError(t, err)
+	mockRepo.AssertExpectations(t)
+}
+
+func TestDebitCreditWithIdempotency_DuplicateSkipped(t *testing.T) {
+	ctx := context.Background()
+	mockRepo := new(MockCreditRepository)
+	registry := NewRegistry()
+
+	err := registry.RegisterType("debit_type", DebitDirection,
+		decimal.NewFromInt(1), decimal.NewFromInt(1000), "Debit type")
+	require.NoError(t, err)
+
+	ledgerService := NewLedger(mockRepo, registry)
+
+	referenceID := uuid.New().String()
+	idempotencyKey := "renewal-key-123"
+	existingCredit := Credit{
+		ID: uuid.New(),
+		Metadata: map[string]interface{}{
+			"idempotency_key": idempotencyKey,
+		},
+	}
+
+	mockRepo.On("GetCreditsByReference", ctx, referenceID, "").
+		Return([]Credit{existingCredit}, nil)
+
+	err = ledgerService.DebitCreditWithIdempotency(ctx, 12345, decimal.NewFromInt(50), "debit_type",
+		referenceID, "", idempotencyKey, CreditMetadata{})
+
+	assert.NoError(t, err)
+	mockRepo.AssertExpectations(t)
+	mockRepo.AssertNotCalled(t, "CreateCredit", mock.Anything, mock.Anything)
+}
+
+func TestDebitCreditWithIdempotency_UniqueConstraintReturnsNil(t *testing.T) {
+	ctx := context.Background()
+	mockRepo := new(MockCreditRepository)
+	registry := NewRegistry()
+
+	err := registry.RegisterType("debit_type", DebitDirection,
+		decimal.NewFromInt(1), decimal.NewFromInt(1000), "Debit type")
+	require.NoError(t, err)
+
+	ledgerService := NewLedger(mockRepo, registry)
+	referenceID := uuid.New().String()
+	idempotencyKey := "renewal-key-123"
+
+	mockRepo.On("GetCreditsByReference", ctx, referenceID, "").Return([]Credit{}, nil)
+	mockRepo.On("CreateCredit", ctx, mock.Anything).Return(errors.New("UNIQUE constraint failed: billing_credits.reference_id"))
+
+	err = ledgerService.DebitCreditWithIdempotency(ctx, 12345, decimal.NewFromInt(50), "debit_type",
+		referenceID, "", idempotencyKey, CreditMetadata{})
+
+	assert.NoError(t, err)
+	mockRepo.AssertExpectations(t)
+}
+
 func TestSoftDeleteCredit_Success(t *testing.T) {
 	ctx := context.Background()
 	mockRepo := new(MockCreditRepository)

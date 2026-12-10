@@ -5,9 +5,11 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	pluginCore "go.lumeweb.com/portal-plugin-billing/core"
 	"go.lumeweb.com/portal-plugin-billing/internal"
 	"go.lumeweb.com/portal-plugin-billing/internal/config"
@@ -37,6 +39,13 @@ func getBillingTestOptions() coreTesting.TestContextBuilderOption {
 			WithServiceConfig(pluginCore.PRICING_SERVICE, coreTesting.NewConfigBuilder().Build()).
 			BuilderOption(),
 	)
+}
+
+// expectQuotaResetMaybe lets tests that only assert billing state tolerate the
+// best-effort quota reset performed when a subscriber is deactivated.
+func expectQuotaResetMaybe(ctx coreTesting.TestContext, userID uint) {
+	mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+	mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, userID).Return(nil).Maybe()
 }
 
 func TestBillingService_GetSignatureHeader(t *testing.T) {
@@ -346,6 +355,7 @@ func TestBillingService_GetSubscriberBySubscriptionID(t *testing.T) {
 
 		// Test case 5: Deactivated subscriber should still be found
 		// (method doesn't filter by active status, only by subscription_id and gateway_type)
+		expectQuotaResetMaybe(ctx, 456)
 		err = service.DeactivateSubscriber(context.Background(), 456, "stripe")
 		assert.NoError(tb, err)
 
@@ -429,6 +439,7 @@ func TestBillingService_GetSubscriberByExternalID(t *testing.T) {
 		assert.Equal(tb, uint(456), subscriber2.UserID)
 
 		// Test case 4: Deactivated subscriber should still be found (method doesn't filter by active status)
+		expectQuotaResetMaybe(ctx, 123)
 		err = service.DeactivateSubscriber(context.Background(), 123, "stripe")
 		assert.NoError(tb, err)
 
@@ -578,6 +589,7 @@ func TestBillingService_GetSubscriberByUserAndPeriod(t *testing.T) {
 		assert.Equal(tb, periodID1, *subscriber.PricingPlanPeriodID)
 
 		// Test case 5: Deactivated subscriber should create history and set nil period
+		expectQuotaResetMaybe(ctx, 123)
 		err = service.DeactivateSubscriber(context.Background(), 123, "stripe")
 		assert.NoError(tb, err)
 
@@ -665,6 +677,7 @@ func TestBillingService_CreateOrUpdateSubscriber_UpdateExisting(t *testing.T) {
 		// DeactivateSubscriber (cancel/pause events). CreateOrUpdateSubscriber(false)
 		// is a monotonic pending-write and intentionally does NOT regress an active
 		// subscription (out-of-order webhook safety).
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -741,6 +754,7 @@ func TestBillingService_DeactivateSubscriber(t *testing.T) {
 		assert.True(t, subscriber.IsActive)
 
 		// Deactivate the subscriber
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -750,6 +764,200 @@ func TestBillingService_DeactivateSubscriber(t *testing.T) {
 		assert.Nil(t, subscriber)
 	},
 		getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_ResetsQuotaPlan(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 77, "stripe", "cus_77", "sub_77", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 77).Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(77)).Return(nil).Once()
+
+		err = service.DeactivateSubscriber(context.Background(), 77, "stripe")
+		assert.NoError(tb, err)
+
+		subscriber, err := service.GetActiveSubscriber(context.Background(), 77, "stripe")
+		assert.NoError(tb, err)
+		assert.Nil(tb, subscriber)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_KeepsQuotaWhenAnotherGatewayIsActive(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 88, "stripe", "cus_88", "sub_88", true, nil)
+		assert.NoError(tb, err)
+		err = service.CreateOrUpdateSubscriber(context.Background(), 88, "paypal", "cus_paypal_88", "sub_paypal_88", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 88).Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
+
+		// A stale stripe cancellation must not downgrade the still-active
+		// paypal subscription's per-user quota plan.
+		err = service.DeactivateSubscriber(context.Background(), 88, "stripe")
+		assert.NoError(tb, err)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, uint(88))
+
+		// The final active subscription still resets quota on deactivation.
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(88)).Return(nil).Once()
+		err = service.DeactivateSubscriber(context.Background(), 88, "paypal")
+		assert.NoError(tb, err)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_KeepsQuotaResetBestEffort(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 100, "stripe", "cus_100", "sub_100", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 100).Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(100)).Return(errors.New("quota unavailable")).Once()
+
+		err = service.DeactivateSubscriber(context.Background(), 100, "stripe")
+		assert.NoError(tb, err)
+
+		subscriber, getErr := service.GetActiveSubscriber(context.Background(), 100, "stripe")
+		assert.NoError(tb, getErr)
+		assert.Nil(tb, subscriber)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_NoMatchingRowDoesNotReset(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.DeactivateSubscriber(context.Background(), 121, "stripe")
+		assert.NoError(tb, err)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_PausedSubscriptionResetsQuota(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 131, "stripe", "cus_131", "sub_131", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 131).Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
+		err = service.PauseSubscriber(context.Background(), 131, "stripe")
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(131)).Return(nil).Once()
+		err = service.DeactivateSubscriber(context.Background(), 131, "stripe")
+		assert.NoError(tb, err)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriberByID_LeavesOtherRows(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+
+		oldStart := time.Now().UTC().AddDate(0, -2, 0)
+		oldEnd := time.Now().UTC().AddDate(0, -1, 0)
+		newStart := time.Now().UTC().AddDate(0, -1, 0)
+		newEnd := time.Now().UTC().AddDate(0, 1, 0)
+		oldPeriod := uint(1)
+		newPeriod := uint(2)
+
+		oldRow := models.Subscriber{
+			UserID:              140,
+			GatewayType:         "stripe",
+			ExternalID:          "cus_140",
+			SubscriptionID:      "sub_old_140",
+			IsActive:            false,
+			PricingPlanPeriodID: &oldPeriod,
+			BillingPeriodStart:  &oldStart,
+			BillingPeriodEnd:    &oldEnd,
+			PaymentStatus:       pluginCore.PaymentStatusSucceeded,
+		}
+		require.NoError(tb, ctx.DB().Create(&oldRow).Error)
+
+		newRow := models.Subscriber{
+			UserID:              140,
+			GatewayType:         "stripe",
+			ExternalID:          "cus_140",
+			SubscriptionID:      "sub_new_140",
+			IsActive:            true,
+			PricingPlanPeriodID: &newPeriod,
+			BillingPeriodStart:  &newStart,
+			BillingPeriodEnd:    &newEnd,
+			PaymentStatus:       pluginCore.PaymentStatusSucceeded,
+		}
+		require.NoError(tb, ctx.DB().Create(&newRow).Error)
+
+		require.NoError(tb, service.DeactivateSubscriberByID(ctx, oldRow.ID, "stripe"))
+
+		storedOld, err := service.GetSubscriberByID(ctx, oldRow.ID)
+		require.NoError(tb, err)
+		assert.False(tb, storedOld.IsActive)
+		assert.Nil(tb, storedOld.PricingPlanPeriodID)
+
+		storedNew, err := service.GetSubscriberByID(ctx, newRow.ID)
+		require.NoError(tb, err)
+		assert.True(tb, storedNew.IsActive)
+		require.NotNil(tb, storedNew.PricingPlanPeriodID)
+		assert.Equal(tb, newPeriod, *storedNew.PricingPlanPeriodID)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_IgnoresStaleActiveRows(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 111, "stripe", "cus_111", "sub_111", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).
+			Where("user_id = ? AND gateway_type = ?", 111, "stripe").
+			Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
+		// Simulate a stale active row on another gateway without a paid period.
+		err = service.CreateOrUpdateSubscriber(context.Background(), 111, "paypal", "cus_paypal_111", "sub_paypal_111", true, nil)
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(111)).Return(nil).Once()
+
+		err = service.DeactivateSubscriber(context.Background(), 111, "stripe")
+		assert.NoError(tb, err)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_ReturnsQuotaResetError(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 99, "stripe", "cus_99", "sub_99", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 99).Update("pricing_plan_period_id", 1).Error
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(99)).Return(errors.New("quota unavailable")).Once()
+
+		err = service.DeactivateSubscriberStrict(context.Background(), 99, "stripe")
+		assert.Error(tb, err)
+		assert.ErrorIs(tb, err, pluginCore.ErrDeactivationQuotaReset)
+		assert.Contains(tb, err.Error(), "quota unavailable")
+
+		// Billing deactivation committed even though the quota reset failed.
+		subscriber, getErr := service.GetActiveSubscriber(context.Background(), 99, "stripe")
+		assert.NoError(tb, getErr)
+		assert.Nil(tb, subscriber)
+	}, getBillingTestOptions())
 }
 
 func TestBillingService_GetActiveSubscriber(t *testing.T) {
@@ -774,6 +982,7 @@ func TestBillingService_GetActiveSubscriber(t *testing.T) {
 		assert.True(t, subscriber.IsActive)
 
 		// Test with inactive subscriber
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -791,31 +1000,55 @@ func TestBillingService_IsUserActiveSubscriber(t *testing.T) {
 
 		// Test with no subscribers
 		isActive, err := service.IsUserActiveSubscriber(context.Background(), 1)
-		assert.NoError(t, err)
-		assert.False(t, isActive)
+		assert.NoError(tb, err)
+		assert.False(tb, isActive)
 
-		// Create an active subscriber
+		// An active row without a pricing period is stale and does not count.
 		err = service.CreateOrUpdateSubscriber(context.Background(), 1, "stripe", "cus_123", "sub_123", true, nil)
-		assert.NoError(t, err)
-
-		// Should be active
+		assert.NoError(tb, err)
 		isActive, err = service.IsUserActiveSubscriber(context.Background(), 1)
-		assert.NoError(t, err)
-		assert.True(t, isActive)
+		assert.NoError(tb, err)
+		assert.False(tb, isActive)
+
+		// An active row with a paid period counts.
+		err = service.CreateOrUpdateSubscriber(context.Background(), 3, "stripe", "cus_3", "sub_3", true, nil)
+		assert.NoError(tb, err)
+		err = ctx.DB().Model(&models.Subscriber{}).Where("user_id = ?", 3).Update("pricing_plan_period_id", 10).Error
+		assert.NoError(tb, err)
+		isActive, err = service.IsUserActiveSubscriber(context.Background(), 3)
+		assert.NoError(tb, err)
+		assert.True(tb, isActive)
+
+		// A paused row does not count even if its active flag is stale.
+		err = ctx.DB().Model(&models.Subscriber{}).
+			Where("user_id = ?", 3).
+			Updates(map[string]any{"is_active": true, "paused_at": time.Now()}).Error
+		assert.NoError(tb, err)
+		isActive, err = service.IsUserActiveSubscriber(context.Background(), 3)
+		assert.NoError(tb, err)
+		assert.False(tb, isActive)
 
 		// Test with different user
 		isActive, err = service.IsUserActiveSubscriber(context.Background(), 2)
-		assert.NoError(t, err)
-		assert.False(t, isActive)
+		assert.NoError(tb, err)
+		assert.False(tb, isActive)
+
+		// Resume the row and confirm it counts again.
+		err = service.ResumeSubscriber(context.Background(), 3, "stripe")
+		assert.NoError(tb, err)
+		isActive, err = service.IsUserActiveSubscriber(context.Background(), 3)
+		assert.NoError(tb, err)
+		assert.True(tb, isActive)
 
 		// Deactivate subscriber
-		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
-		assert.NoError(t, err)
+		expectQuotaResetMaybe(ctx, 3)
+		err = service.DeactivateSubscriber(context.Background(), 3, "stripe")
+		assert.NoError(tb, err)
 
 		// Should no longer be active
-		isActive, err = service.IsUserActiveSubscriber(context.Background(), 1)
-		assert.NoError(t, err)
-		assert.False(t, isActive)
+		isActive, err = service.IsUserActiveSubscriber(context.Background(), 3)
+		assert.NoError(tb, err)
+		assert.False(tb, isActive)
 	},
 		getBillingTestOptions())
 }
@@ -896,6 +1129,7 @@ func TestBillingService_GetActiveSubscription(t *testing.T) {
 		assert.True(t, subscription.IsActive)
 
 		// Deactivate stripe subscription
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -905,6 +1139,7 @@ func TestBillingService_GetActiveSubscription(t *testing.T) {
 		assert.Equal(t, "paypal", subscription.GatewayType)
 
 		// Deactivate paypal subscription
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "paypal")
 		assert.NoError(t, err)
 

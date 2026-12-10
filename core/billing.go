@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"go.lumeweb.com/portal-plugin-billing/internal/db/models"
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/queryutil"
@@ -13,6 +15,51 @@ import (
 type Subscriber = models.Subscriber
 
 const BILLING_SERVICE = "billing"
+
+// ErrDeactivationQuotaReset marks a deactivation that committed but could not
+// clear the user's paid quota plan. Callers may report the completed
+// deactivation with a warning instead of treating it as a total failure.
+var ErrDeactivationQuotaReset = errors.New("quota reset failed after subscriber deactivation")
+
+// PaymentStatusPastDue marks a subscription whose billing period ended and
+// which is currently inside its grace period. Access continues until the grace
+// period ends, then the subscription is deactivated.
+const PaymentStatusPastDue = "past_due"
+
+// PaymentStatusSucceeded marks a subscription whose payment is current.
+const PaymentStatusSucceeded = "succeeded"
+
+// SubscriptionRenewalStatus describes the outcome of a prepaid renewal attempt.
+type SubscriptionRenewalStatus string
+
+const (
+	// SubscriptionRenewalStatusRenewed means the period was extended and debited.
+	SubscriptionRenewalStatusRenewed SubscriptionRenewalStatus = "renewed"
+	// SubscriptionRenewalStatusInsufficientFunds means the balance cannot cover
+	// the period price; the subscription should enter the grace flow.
+	SubscriptionRenewalStatusInsufficientFunds SubscriptionRenewalStatus = "insufficient_funds"
+	// SubscriptionRenewalStatusNotDue means the subscription was already renewed
+	// or is not currently expired.
+	SubscriptionRenewalStatusNotDue SubscriptionRenewalStatus = "not_due"
+	// SubscriptionRenewalStatusNotRenewable means the subscription cannot renew
+	// from balance (scheduled cancellation, no period, or a free period).
+	SubscriptionRenewalStatusNotRenewable SubscriptionRenewalStatus = "not_renewable"
+)
+
+// SubscriptionRenewalResult reports a prepaid renewal attempt and the current
+// billing period after the attempt.
+type SubscriptionRenewalResult struct {
+	Status             SubscriptionRenewalStatus
+	UserID             uint
+	GatewayType        string
+	SubscriptionID     string
+	PlanID             uint
+	PeriodID           uint
+	QuotaPlanID        uint
+	Amount             decimal.Decimal
+	BillingPeriodStart *time.Time
+	BillingPeriodEnd   *time.Time
+}
 
 // BillingService handles billing operations and webhook processing
 type BillingService interface {
@@ -34,18 +81,39 @@ type BillingService interface {
 	CreateOrUpdateSubscriber(ctx context.Context, userID uint, gatewayType, externalID, subscriptionID string, isActive bool, pricingPlanPeriodID *uint, opts ...SubscriberOption) error
 	// DeactivateSubscriber deactivates a subscriber
 	DeactivateSubscriber(ctx context.Context, userID uint, gatewayType string) error
+	// DeactivateSubscriberStrict deactivates a subscriber and returns quota reset failures
+	DeactivateSubscriberStrict(ctx context.Context, userID uint, gatewayType string) error
+	// DeactivateExpiredSubscriber deactivates a subscriber only if its billing
+	// period is still expired, returning whether a row was deactivated.
+	DeactivateExpiredSubscriber(ctx context.Context, subscriberID uint, gatewayType string, now time.Time) (bool, error)
+	// DeactivateSubscriberByID deactivates exactly one subscriber row, leaving
+	// other subscriptions for the same user and gateway untouched.
+	DeactivateSubscriberByID(ctx context.Context, subscriberID uint, gatewayType string) error
 	// GetActiveSubscriber returns an active subscriber for the given user and gateway
 	GetActiveSubscriber(ctx context.Context, userID uint, gatewayType string) (*Subscriber, error)
 	// GetSubscriberByExternalID returns a subscriber by external ID and gateway type
 	GetSubscriberByExternalID(ctx context.Context, externalID, gatewayType string) (*Subscriber, error)
 	// GetSubscriberBySubscriptionID returns a subscriber by subscription ID and gateway type
 	GetSubscriberBySubscriptionID(ctx context.Context, subscriptionID, gatewayType string) (*Subscriber, error)
-	// IsUserActiveSubscriber checks if a user has an active subscription with any gateway
+	// IsUserActiveSubscriber checks if a user has an active, non-paused paid
+	// subscription with any gateway
 	IsUserActiveSubscriber(ctx context.Context, userID uint) (bool, error)
 	// GetActiveSubscribersByGateway returns all active subscribers for a specific gateway
 	GetActiveSubscribersByGateway(ctx context.Context, gatewayType string) ([]Subscriber, error)
-	// GetPendingCancellations returns subscribers with pending cancellations for a gateway
-	// These are subscribers with WillCancelAt set to a date in the past or equal to now
+	// GetExpiredSubscriptions returns a keyset-paginated batch of active
+	// subscribers whose billing period has ended, including those still inside
+	// their grace period when not already marked past due.
+	GetExpiredSubscriptions(ctx context.Context, now time.Time, afterID uint, limit int) ([]Subscriber, error)
+	// RenewSubscriptionFromBalance extends an expired subscription by one period
+	// when its ledger balance covers the period price. The subscriber update and
+	// debit are committed together and guarded by the previous period end.
+	RenewSubscriptionFromBalance(ctx context.Context, subscriberID uint, now time.Time) (*SubscriptionRenewalResult, error)
+	// MarkSubscriberPastDue marks an active subscriber as past due without
+	// removing access. Used when a billing period ends and grace begins.
+	MarkSubscriberPastDue(ctx context.Context, userID uint, gatewayType string) error
+	// GetPendingCancellations returns subscribers with pending cancellations
+	// for a gateway, including inactive rows whose gateway cancellation has
+	// not been reconciled yet.
 	GetPendingCancellations(ctx context.Context, gatewayType string, now time.Time) ([]Subscriber, error)
 	// GetActiveSubscription returns the first active subscription for a user across all gateways
 	GetActiveSubscription(ctx context.Context, userID uint) (*Subscriber, error)

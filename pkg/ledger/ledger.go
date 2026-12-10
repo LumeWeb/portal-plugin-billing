@@ -156,6 +156,41 @@ func (l *Ledger) IssueIdempotentCredit(
 }
 
 
+// DebitCreditWithIdempotency safely issues a debit, ignoring duplicates for
+// the same reference and idempotency key.
+func (l *Ledger) DebitCreditWithIdempotency(
+	ctx context.Context,
+	userID uint64,
+	amount decimal.Decimal,
+	debitType string,
+	referenceID string,
+	referenceType string,
+	idempotencyKey string,
+	metadata CreditMetadata,
+) error {
+	existing, err := l.GetIdempotencyKey(ctx, referenceID)
+	if err != nil {
+		return err
+	}
+
+	if existing == idempotencyKey {
+		return nil
+	}
+
+	if metadata.Raw == nil {
+		metadata.Raw = make(map[string]interface{})
+	}
+	metadata.Raw["idempotency_key"] = idempotencyKey
+
+	err = l.IssueCredit(ctx, userID, amount, debitType, DebitDirection,
+		referenceID, referenceType, metadata)
+
+	if err != nil && isUniqueConstraintViolation(err) {
+		return nil
+	}
+	return err
+}
+
 // isUniqueConstraintViolation returns true if the error is a database
 // unique constraint violation. Handles SQLite, MySQL, and gorm.ErrDuplicatedKey.
 func isUniqueConstraintViolation(err error) bool {

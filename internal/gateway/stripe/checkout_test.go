@@ -8,11 +8,11 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v85"
-	"go.lumeweb.com/portal/core"
 	pluginCore "go.lumeweb.com/portal-plugin-billing/core"
-	"go.lumeweb.com/portal-plugin-billing/internal/gateway"
 	billingModels "go.lumeweb.com/portal-plugin-billing/internal/db/models"
+	"go.lumeweb.com/portal-plugin-billing/internal/gateway"
 	quotaCore "go.lumeweb.com/portal-plugin-quota/core"
+	"go.lumeweb.com/portal/core"
 	coreTesting "go.lumeweb.com/portal/core/testing"
 	"go.lumeweb.com/portal/db/models"
 	"gorm.io/gorm"
@@ -123,11 +123,11 @@ func mockPricingPlan(
 	}, nil)
 
 	mapping := &billingModels.GatewayProductMapping{
-		Model:                gorm.Model{},
-		PricingPlanPeriodID:  &periodID,
-		GatewayType:          "stripe",
-		RemotePriceID:        priceID,
-		SyncStatus:           "synced",
+		Model:               gorm.Model{},
+		PricingPlanPeriodID: &periodID,
+		GatewayType:         "stripe",
+		RemotePriceID:       priceID,
+		SyncStatus:          "synced",
 	}
 	mockPricing.EXPECT().GetGatewayProductMapping(mock.Anything, periodID, "stripe").Return(mapping, nil)
 }
@@ -141,8 +141,12 @@ func mockStripeCheckoutSession(
 	getSubscriberResp *pluginCore.Subscriber,
 	getSubscriberErr error,
 ) {
-	// Mock GetActiveSubscriber to return the provided subscriber response
-	mockBilling.EXPECT().GetActiveSubscriber(mock.Anything, TestUserID, "stripe").Return(getSubscriberResp, getSubscriberErr)
+	// Mock the identity lookup used to reuse an existing Stripe customer.
+	var subscribers []pluginCore.Subscriber
+	if getSubscriberResp != nil {
+		subscribers = []pluginCore.Subscriber{*getSubscriberResp}
+	}
+	mockBilling.EXPECT().GetSubscribersByUserID(mock.Anything, TestUserID).Return(subscribers, getSubscriberErr)
 
 	// Only set up customer creation mock if there's no existing subscriber
 	// (when getSubscriberResp is nil, the code will create a new customer)
@@ -301,11 +305,11 @@ func TestStripeGateway_GetCheckoutUI_MissingPriceID(t *testing.T) {
 		}, nil)
 
 		mapping := &billingModels.GatewayProductMapping{
-			Model:                gorm.Model{},
-			PricingPlanPeriodID:  &periodID,
-			GatewayType:          "stripe",
-			RemotePriceID:        "",
-			SyncStatus:           "synced",
+			Model:               gorm.Model{},
+			PricingPlanPeriodID: &periodID,
+			GatewayType:         "stripe",
+			RemotePriceID:       "",
+			SyncStatus:          "synced",
 		}
 		mockPricing.EXPECT().GetGatewayProductMapping(mock.Anything, periodID, "stripe").Return(mapping, nil)
 

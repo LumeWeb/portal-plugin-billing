@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDaysInCycle(t *testing.T) {
@@ -901,4 +902,32 @@ func TestBillingCycleIntegration(t *testing.T) {
 		assert.Equal(t, 15, DaysRemaining(cycle, time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)))
 		assert.Equal(t, 15, DaysElapsed(cycle, time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC)))
 	})
+}
+
+func TestCalculatePeriodEnd_Monthly(t *testing.T) {
+	start := time.Date(2025, 1, 15, 12, 0, 0, 0, time.UTC)
+
+	end, err := CalculatePeriodEnd(start, CadenceMonthly, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, time.Date(2025, 2, 15, 12, 0, 0, 0, time.UTC), end)
+}
+
+func TestCalculatePeriodEnd_RollingUsesDays(t *testing.T) {
+	start := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	days := 14
+
+	end, err := CalculatePeriodEnd(start, CadenceRolling, &days)
+
+	require.NoError(t, err)
+	assert.Equal(t, start.AddDate(0, 0, 14), end)
+}
+
+func TestCalculatePeriodEnd_RollingRequiresDays(t *testing.T) {
+	_, err := CalculatePeriodEnd(time.Now(), CadenceRolling, nil)
+	require.Error(t, err)
+
+	zero := 0
+	_, err = CalculatePeriodEnd(time.Now(), CadenceRolling, &zero)
+	require.Error(t, err)
 }

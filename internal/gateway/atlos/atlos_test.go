@@ -2561,3 +2561,43 @@ func TestAtlosGateway_HandleWebhook_ProratedDowngrade_MonthlyDollarPlan(t *testi
 		assert.NoError(t, err)
 	})
 }
+
+func TestSelectCancellationSubscriber_PrefersDueOverFuture(t *testing.T) {
+	now := time.Now().UTC()
+	past := now.Add(-time.Hour)
+	future := now.Add(time.Hour)
+	subscribers := []pluginCore.Subscriber{
+		{UserID: 1, GatewayType: GatewayID, IsActive: true, WillCancelAt: &future},
+		{UserID: 2, GatewayType: GatewayID, IsActive: false, WillCancelAt: &past},
+		{UserID: 3, GatewayType: "stripe", IsActive: true, WillCancelAt: &past},
+	}
+
+	selected := selectCancellationSubscriber(subscribers, now)
+	require.NotNil(t, selected)
+	assert.Equal(t, uint(2), selected.UserID)
+}
+
+func TestSelectCancellationSubscriber_PrefersActiveDueRow(t *testing.T) {
+	now := time.Now().UTC()
+	past := now.Add(-time.Hour)
+	subscribers := []pluginCore.Subscriber{
+		{UserID: 1, GatewayType: GatewayID, IsActive: false, WillCancelAt: &past},
+		{UserID: 2, GatewayType: GatewayID, IsActive: true, WillCancelAt: &past},
+	}
+
+	selected := selectCancellationSubscriber(subscribers, now)
+	require.NotNil(t, selected)
+	assert.Equal(t, uint(2), selected.UserID)
+}
+
+func TestSelectCancellationSubscriber_FallsBackToFuture(t *testing.T) {
+	now := time.Now().UTC()
+	future := now.Add(time.Hour)
+	subscribers := []pluginCore.Subscriber{
+		{UserID: 1, GatewayType: GatewayID, IsActive: true, WillCancelAt: &future},
+	}
+
+	selected := selectCancellationSubscriber(subscribers, now)
+	require.NotNil(t, selected)
+	assert.Equal(t, uint(1), selected.UserID)
+}

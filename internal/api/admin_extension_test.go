@@ -3187,7 +3187,7 @@ func TestAdminHandleCancelUserSubscription_DatabaseMode_Success(t *testing.T) {
 		billingSvc.EXPECT().GetActiveSubscription(mock.Anything, uint(123)).Return(subscriber, nil).Once()
 
 		// Mock DeactivateSubscriber for database-only cancellation
-		billingSvc.EXPECT().DeactivateSubscriber(mock.Anything, uint(123), "stripe").Return(nil).Once()
+		billingSvc.EXPECT().DeactivateSubscriberStrict(mock.Anything, uint(123), "stripe").Return(nil).Once()
 
 		// Create request body with database mode
 		requestBody := map[string]interface{}{
@@ -3205,6 +3205,79 @@ func TestAdminHandleCancelUserSubscription_DatabaseMode_Success(t *testing.T) {
 
 		// Verify
 		assert.Equal(tb, http.StatusOK, w.Code)
+	}, getAdminAPITestOptions())
+}
+
+// TestAdminHandleCancelUserSubscription_DatabaseMode_QuotaResetWarning ensures a
+// committed cancellation with a failed quota reset is reported as completed with
+// a warning instead of a misleading 500.
+func TestAdminHandleCancelUserSubscription_DatabaseMode_QuotaResetWarning(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		ts := setupAdminTest(ctx)
+		billingSvc := core.GetService[*pluginCore.MockBillingService](ctx, pluginCore.BILLING_SERVICE)
+		router := ctx.Router()
+
+		subscriber := &pluginCore.Subscriber{
+			SubscriptionID:      "sub_123",
+			UserID:              123,
+			GatewayType:         "stripe",
+			ExternalID:          "ext_123",
+			IsActive:            true,
+			PricingPlanPeriodID: new(uint(100)),
+		}
+
+		billingSvc.EXPECT().GetActiveSubscription(mock.Anything, uint(123)).Return(subscriber, nil).Once()
+		billingSvc.EXPECT().DeactivateSubscriberStrict(mock.Anything, uint(123), "stripe").
+			Return(fmt.Errorf("%w: quota unavailable", pluginCore.ErrDeactivationQuotaReset)).Once()
+
+		requestBody := map[string]interface{}{"mode": "database"}
+		bodyBytes, _ := json.Marshal(requestBody)
+
+		req, err := ts.createAuthenticatedRequest(ctx, "POST", "/api/billing/users/123/subscriptions/cancel", bodyBytes, "1")
+		require.NoError(tb, err)
+		w := httptest.NewRecorder()
+
+		router.ServeHTTP(w, req)
+
+		assert.Equal(tb, http.StatusOK, w.Code)
+		var response dto.ManagementResultResponse
+		require.NoError(tb, json.Unmarshal(w.Body.Bytes(), &response))
+		assert.Equal(tb, string(pluginCore.CancellationStatusCompleted), response.Status)
+		assert.Contains(tb, response.ErrorMessage, "quota unavailable")
+	}, getAdminAPITestOptions())
+}
+
+// TestAdminHandleCancelUserSubscription_DatabaseMode_DeactivateFailure keeps
+// non-quota deactivation failures as a hard error.
+func TestAdminHandleCancelUserSubscription_DatabaseMode_DeactivateFailure(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		ts := setupAdminTest(ctx)
+		billingSvc := core.GetService[*pluginCore.MockBillingService](ctx, pluginCore.BILLING_SERVICE)
+		router := ctx.Router()
+
+		subscriber := &pluginCore.Subscriber{
+			SubscriptionID:      "sub_123",
+			UserID:              123,
+			GatewayType:         "stripe",
+			ExternalID:          "ext_123",
+			IsActive:            true,
+			PricingPlanPeriodID: new(uint(100)),
+		}
+
+		billingSvc.EXPECT().GetActiveSubscription(mock.Anything, uint(123)).Return(subscriber, nil).Once()
+		billingSvc.EXPECT().DeactivateSubscriberStrict(mock.Anything, uint(123), "stripe").
+			Return(errors.New("database unavailable")).Once()
+
+		requestBody := map[string]interface{}{"mode": "database"}
+		bodyBytes, _ := json.Marshal(requestBody)
+
+		req, err := ts.createAuthenticatedRequest(ctx, "POST", "/api/billing/users/123/subscriptions/cancel", bodyBytes, "1")
+		require.NoError(tb, err)
+		w := httptest.NewRecorder()
+
+		router.ServeHTTP(w, req)
+
+		assert.Equal(tb, http.StatusInternalServerError, w.Code)
 	}, getAdminAPITestOptions())
 }
 
