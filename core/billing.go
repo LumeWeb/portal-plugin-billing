@@ -53,6 +53,9 @@ type BillingService interface {
 	// DeactivateExpiredSubscriber deactivates a subscriber only if its billing
 	// period is still expired, returning whether a row was deactivated.
 	DeactivateExpiredSubscriber(ctx context.Context, subscriberID uint, gatewayType string, now time.Time) (bool, error)
+	// DeactivateSubscriberByID deactivates exactly one subscriber row, leaving
+	// other subscriptions for the same user and gateway untouched.
+	DeactivateSubscriberByID(ctx context.Context, subscriberID uint, gatewayType string) error
 	// GetActiveSubscriber returns an active subscriber for the given user and gateway
 	GetActiveSubscriber(ctx context.Context, userID uint, gatewayType string) (*Subscriber, error)
 	// GetSubscriberByExternalID returns a subscriber by external ID and gateway type

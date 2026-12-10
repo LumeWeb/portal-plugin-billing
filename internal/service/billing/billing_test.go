@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	pluginCore "go.lumeweb.com/portal-plugin-billing/core"
 	"go.lumeweb.com/portal-plugin-billing/internal"
 	"go.lumeweb.com/portal-plugin-billing/internal/config"
@@ -858,6 +859,58 @@ func TestBillingService_DeactivateSubscriber_PausedSubscriptionResetsQuota(t *te
 		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(131)).Return(nil).Once()
 		err = service.DeactivateSubscriber(context.Background(), 131, "stripe")
 		assert.NoError(tb, err)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriberByID_LeavesOtherRows(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+
+		oldStart := time.Now().UTC().AddDate(0, -2, 0)
+		oldEnd := time.Now().UTC().AddDate(0, -1, 0)
+		newStart := time.Now().UTC().AddDate(0, -1, 0)
+		newEnd := time.Now().UTC().AddDate(0, 1, 0)
+		oldPeriod := uint(1)
+		newPeriod := uint(2)
+
+		oldRow := models.Subscriber{
+			UserID:              140,
+			GatewayType:         "stripe",
+			ExternalID:          "cus_140",
+			SubscriptionID:      "sub_old_140",
+			IsActive:            false,
+			PricingPlanPeriodID: &oldPeriod,
+			BillingPeriodStart:  &oldStart,
+			BillingPeriodEnd:    &oldEnd,
+			PaymentStatus:       pluginCore.PaymentStatusSucceeded,
+		}
+		require.NoError(tb, ctx.DB().Create(&oldRow).Error)
+
+		newRow := models.Subscriber{
+			UserID:              140,
+			GatewayType:         "stripe",
+			ExternalID:          "cus_140",
+			SubscriptionID:      "sub_new_140",
+			IsActive:            true,
+			PricingPlanPeriodID: &newPeriod,
+			BillingPeriodStart:  &newStart,
+			BillingPeriodEnd:    &newEnd,
+			PaymentStatus:       pluginCore.PaymentStatusSucceeded,
+		}
+		require.NoError(tb, ctx.DB().Create(&newRow).Error)
+
+		require.NoError(tb, service.DeactivateSubscriberByID(ctx, oldRow.ID, "stripe"))
+
+		storedOld, err := service.GetSubscriberByID(ctx, oldRow.ID)
+		require.NoError(tb, err)
+		assert.False(tb, storedOld.IsActive)
+		assert.Nil(tb, storedOld.PricingPlanPeriodID)
+
+		storedNew, err := service.GetSubscriberByID(ctx, newRow.ID)
+		require.NoError(tb, err)
+		assert.True(tb, storedNew.IsActive)
+		require.NotNil(tb, storedNew.PricingPlanPeriodID)
+		assert.Equal(tb, newPeriod, *storedNew.PricingPlanPeriodID)
 	}, getBillingTestOptions())
 }
 
