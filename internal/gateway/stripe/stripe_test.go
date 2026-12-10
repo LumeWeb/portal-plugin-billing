@@ -253,6 +253,11 @@ func setupSubscriptionActivationMocks(mockQuota *quotaCore.MockQuotaService, moc
 
 	// Mock GetActiveSubscription for uncancel detection (returns subscriber without WillCancelAt)
 	planID := uint(1)
+	mockBilling.EXPECT().GetSubscriberBySubscriptionID(mock.Anything, TestSubscriptionID, "stripe").Return(&pluginCore.Subscriber{
+		UserID:              userID,
+		GatewayType:         "stripe",
+		PricingPlanPeriodID: &planID,
+	}, nil).Maybe()
 	mockBilling.EXPECT().GetActiveSubscription(mock.Anything, userID).Return(&pluginCore.Subscriber{
 		UserID:              userID,
 		GatewayType:         "stripe",
@@ -1978,6 +1983,9 @@ func TestStripeGateway_HandleWebhook_InvoicePaid_RaceWithCheckout(t *testing.T) 
 			Return(nil, nil).Once()
 		mockBilling.On("GetSubscriberBySubscriptionID", mock.Anything, subscriptionID, "stripe").
 			Return(mockSubscriber, nil).Once()
+		// Activation re-reads the subscriber to compare the previous plan.
+		mockBilling.On("GetSubscriberBySubscriptionID", mock.Anything, subscriptionID, "stripe").
+			Return(mockSubscriber, nil).Once()
 
 		// Fallback 1: GetSubscriberByExternalID also returns nil (no subscriber yet)
 		mockBilling.On("GetSubscriberByExternalID", mock.Anything, customerID, "stripe").Return(nil, nil).Maybe()
@@ -2412,6 +2420,37 @@ func TestStripeGateway_GetLogo_EmbeddedFile(t *testing.T) {
 	assert.NoError(t, err, "GetLogo should not return an error - check that assets/stripe.svg exists")
 	assert.NotNil(t, logo)
 	assert.True(t, len(logo) > 0, "logo should contain valid SVG data")
+}
+
+func TestStripeGateway_ActivateSubscriptionWithPeriodID_SameZeroQuotaPeriodDoesNotReset(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		mockQuota, mockUsers, mockBilling, mockPricing := setupMockServices(ctx)
+
+		periodID := uint(200)
+		mockUsers.EXPECT().AccountExists(mock.Anything, TestUserID).Return(true, createTestUser(TestUserID), nil).Once()
+		mockBilling.EXPECT().GetSubscriberBySubscriptionID(mock.Anything, TestSubscriptionID, "stripe").
+			Return(&pluginCore.Subscriber{PricingPlanPeriodID: &periodID}, nil).Once()
+		mockBilling.EXPECT().CreateOrUpdateSubscriber(
+			mock.Anything, TestUserID, "stripe", TestCustomerID, TestSubscriptionID, true, mock.Anything,
+		).Return(nil).Maybe()
+		mockPricing.EXPECT().GetPricingPlanPeriod(mock.Anything, periodID).Return(&billingModels.PricingPlanPeriod{
+			Model:         gorm.Model{ID: periodID},
+			PricingPlanID: 1,
+			QuotaPlanID:   0,
+		}, nil).Once()
+
+		gw := NewWithConfig(ctx.Logger(), ctx, testConfig(), mockQuota, mockUsers, mockBilling, mockPricing, nil)
+		subscription := &stripe.Subscription{
+			ID:       TestSubscriptionID,
+			Customer: &stripe.Customer{ID: TestCustomerID},
+		}
+
+		err := gw.activateSubscriptionWithPeriodID(ctx, TestUserID, subscription, stripe.Event{}, periodID)
+
+		assert.NoError(tb, err)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
+		mockQuota.AssertNotCalled(tb, "AssignUserToPlan", mock.Anything, mock.Anything, mock.Anything)
+	})
 }
 
 func TestStripeGateway_ActivateSubscriptionWithPeriodID_MissingCustomerDoesNotChangeQuota(t *testing.T) {

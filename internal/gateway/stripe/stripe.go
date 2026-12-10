@@ -1751,6 +1751,24 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 		return fmt.Errorf("subscription missing customer id")
 	}
 
+	// Load the previous period before tracking the update so a zero-quota
+	// period only resets quota on a real plan transition, not on unrelated
+	// subscription.updated events such as quantity or metadata changes.
+	var previousPeriodID *uint
+	if g.billing != nil {
+		previousSubscriber, lookupErr := g.billing.GetSubscriberBySubscriptionID(ctx, subscription.ID, GatewayID)
+		if lookupErr != nil {
+			g.logger.Error("failed to load existing subscriber",
+				zap.Error(lookupErr),
+				zap.Uint("user_id", userID),
+				zap.String("subscription_id", subscription.ID))
+			return fmt.Errorf("failed to load existing subscriber: %w", lookupErr)
+		}
+		if previousSubscriber != nil {
+			previousPeriodID = previousSubscriber.PricingPlanPeriodID
+		}
+	}
+
 	if err := g.trackSubscriber(ctx, user.ID, subscription.Customer.ID, subscription.ID, true, &pricingPlanPeriodID); err != nil {
 		g.logger.Error("failed to track subscriber",
 			zap.Error(err),
@@ -1770,9 +1788,14 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 		return fmt.Errorf("pricing plan period %d not found", pricingPlanPeriodID)
 	}
 
-	// Apply the quota plan after validation. A found period with QuotaPlanID == 0
-	// resets the user to the default plan instead of keeping a stale paid plan.
-	g.assignQuotaPlan(ctx, user.ID, period)
+	// Apply the quota plan after validation. Periods with a configured quota
+	// plan are idempotent. A zero-quota period only resets the user when the
+	// plan actually changed, so unrelated subscription updates do not drop a
+	// paid user to the default quota.
+	planChanged := previousPeriodID == nil || *previousPeriodID != pricingPlanPeriodID
+	if period.QuotaPlanID != 0 || planChanged {
+		g.assignQuotaPlan(ctx, user.ID, period)
+	}
 
 	// Fire subscription active event
 	evt := billingEvent.NewSubscriptionActiveEvent(
