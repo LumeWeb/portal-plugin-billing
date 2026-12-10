@@ -30,6 +30,7 @@ type BillingServiceDefault struct {
 	gateways       *gateway.Registry
 	config         *config.ServiceConfig
 	pricingService pluginCore.PricingService
+	quota          quotaCore.QuotaService
 }
 
 func (s *BillingServiceDefault) GetConfig() (any, error) {
@@ -81,6 +82,7 @@ func (s *BillingServiceDefault) registerGateways(c core.Context, ctx context.Con
 	if s.pricingService == nil {
 		return fmt.Errorf("pricing service is required but not available")
 	}
+	s.quota = core.GetService[quotaCore.QuotaService](c, quotaCore.QUOTA_SERVICE)
 
 	opts := pluginCore.GatewaySetupOptions{
 		Logger:     s.Logger(),
@@ -477,7 +479,7 @@ func (s *BillingServiceDefault) DeactivateSubscriber(ctx context.Context, userID
 		nil,
 		SubscriberDeactivated.WithLabelValues(gatewayType, LabelStatusError),
 		func() error {
-			return db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
+			err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
 				// Get the current subscriber before deactivating to save to history
 				var subscriber models.Subscriber
 				err := tx.Where("user_id = ? AND gateway_type = ?", userID, gatewayType).
@@ -511,6 +513,25 @@ func (s *BillingServiceDefault) DeactivateSubscriber(ctx context.Context, userID
 					Where("user_id = ? AND gateway_type = ?", userID, gatewayType).
 					Updates(map[string]any{"is_active": false, "pricing_plan_period_id": nil, "paused_at": nil})
 			})
+			if err != nil {
+				return err
+			}
+
+			// Ending a subscription removes the paid entitlement. Reset to the
+			// default quota plan so the old paid limits do not survive
+			// cancellation, expiry, or an admin database cancel. Quota failures
+			// are logged and do not fail the deactivation: the billing state is
+			// already committed and webhook retries must stay idempotent.
+			if s.quota != nil {
+				if err := s.quota.ResetUserQuotaPlan(ctx, userID); err != nil {
+					s.Logger().Error("failed to reset quota plan after subscriber deactivation",
+						zap.Uint("user_id", userID),
+						zap.String("gateway_type", gatewayType),
+						zap.Error(err))
+				}
+			}
+
+			return nil
 		},
 	)
 }

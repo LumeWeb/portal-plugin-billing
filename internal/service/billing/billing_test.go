@@ -39,6 +39,13 @@ func getBillingTestOptions() coreTesting.TestContextBuilderOption {
 	)
 }
 
+// expectQuotaResetMaybe lets tests that only assert billing state tolerate the
+// best-effort quota reset performed when a subscriber is deactivated.
+func expectQuotaResetMaybe(ctx coreTesting.TestContext, userID uint) {
+	mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+	mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, userID).Return(nil).Maybe()
+}
+
 func TestBillingService_GetSignatureHeader(t *testing.T) {
 	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		// Setup
@@ -346,6 +353,7 @@ func TestBillingService_GetSubscriberBySubscriptionID(t *testing.T) {
 
 		// Test case 5: Deactivated subscriber should still be found
 		// (method doesn't filter by active status, only by subscription_id and gateway_type)
+		expectQuotaResetMaybe(ctx, 456)
 		err = service.DeactivateSubscriber(context.Background(), 456, "stripe")
 		assert.NoError(tb, err)
 
@@ -429,6 +437,7 @@ func TestBillingService_GetSubscriberByExternalID(t *testing.T) {
 		assert.Equal(tb, uint(456), subscriber2.UserID)
 
 		// Test case 4: Deactivated subscriber should still be found (method doesn't filter by active status)
+		expectQuotaResetMaybe(ctx, 123)
 		err = service.DeactivateSubscriber(context.Background(), 123, "stripe")
 		assert.NoError(tb, err)
 
@@ -578,6 +587,7 @@ func TestBillingService_GetSubscriberByUserAndPeriod(t *testing.T) {
 		assert.Equal(tb, periodID1, *subscriber.PricingPlanPeriodID)
 
 		// Test case 5: Deactivated subscriber should create history and set nil period
+		expectQuotaResetMaybe(ctx, 123)
 		err = service.DeactivateSubscriber(context.Background(), 123, "stripe")
 		assert.NoError(tb, err)
 
@@ -665,6 +675,7 @@ func TestBillingService_CreateOrUpdateSubscriber_UpdateExisting(t *testing.T) {
 		// DeactivateSubscriber (cancel/pause events). CreateOrUpdateSubscriber(false)
 		// is a monotonic pending-write and intentionally does NOT regress an active
 		// subscription (out-of-order webhook safety).
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -741,6 +752,7 @@ func TestBillingService_DeactivateSubscriber(t *testing.T) {
 		assert.True(t, subscriber.IsActive)
 
 		// Deactivate the subscriber
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -750,6 +762,25 @@ func TestBillingService_DeactivateSubscriber(t *testing.T) {
 		assert.Nil(t, subscriber)
 	},
 		getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateSubscriber_ResetsQuotaPlan(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		err := service.CreateOrUpdateSubscriber(context.Background(), 77, "stripe", "cus_77", "sub_77", true, nil)
+		assert.NoError(tb, err)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(77)).Return(nil).Once()
+
+		err = service.DeactivateSubscriber(context.Background(), 77, "stripe")
+		assert.NoError(tb, err)
+
+		subscriber, err := service.GetActiveSubscriber(context.Background(), 77, "stripe")
+		assert.NoError(tb, err)
+		assert.Nil(tb, subscriber)
+	}, getBillingTestOptions())
 }
 
 func TestBillingService_GetActiveSubscriber(t *testing.T) {
@@ -774,6 +805,7 @@ func TestBillingService_GetActiveSubscriber(t *testing.T) {
 		assert.True(t, subscriber.IsActive)
 
 		// Test with inactive subscriber
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -809,6 +841,7 @@ func TestBillingService_IsUserActiveSubscriber(t *testing.T) {
 		assert.False(t, isActive)
 
 		// Deactivate subscriber
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -896,6 +929,7 @@ func TestBillingService_GetActiveSubscription(t *testing.T) {
 		assert.True(t, subscription.IsActive)
 
 		// Deactivate stripe subscription
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "stripe")
 		assert.NoError(t, err)
 
@@ -905,6 +939,7 @@ func TestBillingService_GetActiveSubscription(t *testing.T) {
 		assert.Equal(t, "paypal", subscription.GatewayType)
 
 		// Deactivate paypal subscription
+		expectQuotaResetMaybe(ctx, 1)
 		err = service.DeactivateSubscriber(context.Background(), 1, "paypal")
 		assert.NoError(t, err)
 
