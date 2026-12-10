@@ -184,7 +184,7 @@ func TestGetPendingCancellations_FutureCancellationDue(t *testing.T) {
 	}, getBillingTestOptions())
 }
 
-func TestGetPendingCancellations_InactiveSubscriber(t *testing.T) {
+func TestGetPendingCancellations_IncludesInactiveSubscriber(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
 		require.NotNil(tb, service)
@@ -199,7 +199,8 @@ func TestGetPendingCancellations_InactiveSubscriber(t *testing.T) {
 
 		// Assert
 		assert.NoError(t, err)
-		assert.Empty(t, subscribers, "Inactive subscribers should not be returned")
+		require.Len(t, subscribers, 1, "Inactive subscribers still need gateway cancellation reconciliation")
+		assert.Equal(t, uint(999), subscribers[0].UserID)
 	}, getBillingTestOptions())
 }
 
@@ -608,6 +609,7 @@ func TestCancellationReconciliationJob_MixedActiveInactive(t *testing.T) {
 		mockGateway := pluginCore.NewMockPaymentGateway(t)
 		mockGateway.EXPECT().ID(mock.Anything).Return("stripe")
 		mockGateway.EXPECT().ReconcileCancellation(mock.Anything, uint(55555)).Return(nil)
+		mockGateway.EXPECT().ReconcileCancellation(mock.Anything, uint(66666)).Return(nil)
 		mockGateway.EXPECT().ReconcileCancellation(mock.Anything, uint(77777)).Return(nil)
 		err := billingSvc.RegisterGateway(context.Background(), mockGateway)
 		assert.NoError(tb, err)
@@ -667,16 +669,16 @@ func TestCancellationReconciliationJob_CancelledAtIsSet(t *testing.T) {
 		billingEnd := billingStart.Add(30 * 24 * time.Hour)
 
 		subscriber := &models.Subscriber{
-			UserID:              88888,
-			GatewayType:         "stripe",
-			ExternalID:          "cus_88888",
-			SubscriptionID:      "sub_88888",
-			IsActive:            true,
-			BillingPeriodStart:  &billingStart,
-			BillingPeriodEnd:    &billingEnd,
-			PaymentStatus:       "succeeded",
-			WillCancelAt:        &pastTime,
-			CancelledAt:         &cancelledAt,
+			UserID:             88888,
+			GatewayType:        "stripe",
+			ExternalID:         "cus_88888",
+			SubscriptionID:     "sub_88888",
+			IsActive:           true,
+			BillingPeriodStart: &billingStart,
+			BillingPeriodEnd:   &billingEnd,
+			PaymentStatus:      "succeeded",
+			WillCancelAt:       &pastTime,
+			CancelledAt:        &cancelledAt,
 		}
 		require.NoError(t, db.Create(subscriber).Error)
 

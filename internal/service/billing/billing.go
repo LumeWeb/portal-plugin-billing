@@ -335,6 +335,9 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 			if pricingPlanPeriodID != nil {
 				updates["pricing_plan_period_id"] = *pricingPlanPeriodID
 			}
+			if activate {
+				updates["payment_status"] = pluginCore.PaymentStatusSucceeded
+			}
 			if subOptions.BillingPeriodStart != nil {
 				updates["billing_period_start"] = *subOptions.BillingPeriodStart
 			}
@@ -485,38 +488,109 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 // logged but not returned, so webhook retries and plan-change flows that will
 // assign a new quota plan immediately are not interrupted.
 func (s *BillingServiceDefault) DeactivateSubscriber(ctx context.Context, userID uint, gatewayType string) error {
-	return s.deactivateSubscriber(ctx, userID, gatewayType, false)
+	_, err := s.deactivateSubscriber(ctx, gatewayType,
+		"user_id = ? AND gateway_type = ?", []any{userID, gatewayType}, false)
+	return err
 }
 
 // DeactivateSubscriberStrict deactivates a subscriber and returns any quota
 // reset failure. Callers that cannot rely on a retry or a follow-up plan
 // assignment should use this variant so the failure is visible.
 func (s *BillingServiceDefault) DeactivateSubscriberStrict(ctx context.Context, userID uint, gatewayType string) error {
-	return s.deactivateSubscriber(ctx, userID, gatewayType, true)
+	_, err := s.deactivateSubscriber(ctx, gatewayType,
+		"user_id = ? AND gateway_type = ?", []any{userID, gatewayType}, true)
+	return err
 }
 
-func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID uint, gatewayType string, strictQuotaReset bool) error {
+// DeactivateExpiredSubscriber deactivates a subscriber only when it is still
+// active and its billing period has remained expired past the grace cutoff.
+// The conditional update makes a renewal or checkout that completed after the
+// expiration batch was read a no-op instead of wiping the refreshed period.
+func (s *BillingServiceDefault) DeactivateExpiredSubscriber(ctx context.Context, subscriberID uint, gatewayType string, now time.Time) (bool, error) {
+	graceCutoff := now.Add(-subscription.GracePeriodDefault())
+	return s.deactivateSubscriber(ctx, gatewayType,
+		"id = ? AND gateway_type = ? AND is_active = ? AND billing_period_end IS NOT NULL AND billing_period_end <= ?",
+		[]any{subscriberID, gatewayType, true, graceCutoff}, false)
+}
+
+func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, gatewayType, baseWhere string, baseArgs []any, strictQuotaReset bool) (bool, error) {
 	ctx, span := core.TraceMethod(ctx, "BillingServiceDefault.DeactivateSubscriber")
 	defer span.End()
 
-	return core.MetricTrack(
+	var deactivated bool
+	err := core.MetricTrack(
 		nil,
 		SubscriberDeactivated.WithLabelValues(gatewayType, LabelStatusError),
 		func() error {
 			var deactivatedPaidSubscription bool
+			var userID uint
 			err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-				// Get the current subscriber before deactivating to save to history
+				deactivated = false
+				deactivatedPaidSubscription = false
+				userID = 0
+
+				// Get the current subscriber before deactivating to save to history.
 				var subscriber models.Subscriber
-				err := tx.Where("user_id = ? AND gateway_type = ?", userID, gatewayType).
+				err := tx.Where(baseWhere, baseArgs...).
 					Preload("PricingPlanPeriod").
 					First(&subscriber).Error
 				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 					tx.Error = err
 					return tx
 				}
+				if err == nil {
+					userID = subscriber.UserID
 
-				// If subscriber exists with valid data, create history record
-				if err == nil && subscriber.PricingPlanPeriodID != nil && subscriber.PricingPlanPeriod != nil {
+					// Prefer the paid row for history when several rows share the
+					// user/gateway pair. The row is still intact at this point.
+					var historySubscriber models.Subscriber
+					if paidErr := tx.Where(baseWhere, baseArgs...).
+						Where("pricing_plan_period_id IS NOT NULL").
+						Preload("PricingPlanPeriod").
+						First(&historySubscriber).Error; paidErr == nil {
+						subscriber = historySubscriber
+					}
+				}
+
+				// Deactivate paid entitlement rows first. RowsAffected is the
+				// authoritative signal that this call actually removed a paid
+				// period, including for the conditional expiration update.
+				paidUpdate := tx.WithContext(ctx).
+					Model(&models.Subscriber{}).
+					Where(baseWhere, baseArgs...).
+					Where("pricing_plan_period_id IS NOT NULL").
+					Updates(map[string]any{
+						"is_active":              false,
+						"pricing_plan_period_id": nil,
+						"paused_at":              nil,
+						"will_cancel_at":         nil,
+					})
+				if paidUpdate.Error != nil {
+					tx.Error = paidUpdate.Error
+					return tx
+				}
+				deactivatedPaidSubscription = paidUpdate.RowsAffected > 0
+
+				// Clear any remaining matching rows that had no paid period.
+				remaining := tx.WithContext(ctx).
+					Model(&models.Subscriber{}).
+					Where(baseWhere, baseArgs...).
+					Where("pricing_plan_period_id IS NULL").
+					Updates(map[string]any{
+						"is_active":      false,
+						"paused_at":      nil,
+						"will_cancel_at": nil,
+					})
+				if remaining.Error != nil {
+					tx.Error = remaining.Error
+					return tx
+				}
+				deactivated = deactivatedPaidSubscription || remaining.RowsAffected > 0
+
+				// Record history only when a paid row was actually removed by
+				// this call. A stale expiration snapshot whose period was renewed
+				// must not write an ended-history entry.
+				if deactivatedPaidSubscription && subscriber.PricingPlanPeriodID != nil && subscriber.PricingPlanPeriod != nil {
 					history := models.SubscriptionHistory{
 						UserID:              subscriber.UserID,
 						PricingPlanID:       subscriber.PricingPlanPeriod.PricingPlanID,
@@ -533,24 +607,7 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 					}
 				}
 
-				// A reset only makes sense if this deactivation actually removed
-				// a paid entitlement. Paused rows still carry their period, so
-				// measure the period rather than is_active. A stale or replayed
-				// event with no matching row must leave out-of-band plans alone.
-				var paidSubscriptions int64
-				if countErr := tx.WithContext(ctx).
-					Model(&models.Subscriber{}).
-					Where("user_id = ? AND gateway_type = ? AND pricing_plan_period_id IS NOT NULL", userID, gatewayType).
-					Count(&paidSubscriptions).Error; countErr != nil {
-					tx.Error = countErr
-					return tx
-				}
-				deactivatedPaidSubscription = paidSubscriptions > 0
-
-				// Deactivate the subscriber
-				return tx.Model(&models.Subscriber{}).
-					Where("user_id = ? AND gateway_type = ?", userID, gatewayType).
-					Updates(map[string]any{"is_active": false, "pricing_plan_period_id": nil, "paused_at": nil})
+				return tx
 			})
 			if err != nil {
 				return err
@@ -561,7 +618,7 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 			// cancellation, expiry, or an admin database cancel. Only reset when
 			// the user has no remaining active subscription, since the quota plan
 			// is per user while deactivation is per gateway.
-			if s.quota != nil && deactivatedPaidSubscription {
+			if s.quota != nil && deactivatedPaidSubscription && userID != 0 {
 				active, activeErr := s.IsUserActiveSubscriber(ctx, userID)
 				if activeErr != nil {
 					s.Logger().Error("failed to check for remaining active subscriptions after subscriber deactivation",
@@ -589,6 +646,7 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 			return nil
 		},
 	)
+	return deactivated && err == nil, err
 }
 
 // MarkSubscriberPastDue records that a billing period ended without a renewal
@@ -730,14 +788,27 @@ func (s *BillingServiceDefault) GetActiveSubscribersByGateway(ctx context.Contex
 	return result, nil
 }
 
-func (s *BillingServiceDefault) GetExpiredSubscriptions(ctx context.Context, now time.Time) ([]pluginCore.Subscriber, error) {
+func (s *BillingServiceDefault) GetExpiredSubscriptions(ctx context.Context, now time.Time, afterID uint, limit int) ([]pluginCore.Subscriber, error) {
 	ctx, span := core.TraceMethod(ctx, "BillingServiceDefault.GetExpiredSubscriptions")
 	defer span.End()
 
+	if limit <= 0 {
+		limit = 100
+	}
+	graceCutoff := now.Add(-subscription.GracePeriodDefault())
+
 	var subscribers []models.Subscriber
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Preload("PricingPlanPeriod").
+		return tx.WithContext(ctx).
+			Preload("PricingPlanPeriod").
 			Where("is_active = ? AND billing_period_end IS NOT NULL AND billing_period_end < ?", true, now).
+			// Rows already marked past due inside grace do not need to be marked
+			// again, but still need to be returned once grace ends so they can
+			// be deactivated.
+			Where("(payment_status <> ? OR billing_period_end <= ?)", pluginCore.PaymentStatusPastDue, graceCutoff).
+			Where("id > ?", afterID).
+			Order("id ASC").
+			Limit(limit).
 			Find(&subscribers)
 	})
 	if err != nil {
@@ -801,8 +872,9 @@ func (s *BillingServiceDefault) GetPendingCancellations(ctx context.Context, gat
 
 	var subscribers []models.Subscriber
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Preload("PricingPlanPeriod").
-			Where("gateway_type = ? AND is_active = ? AND will_cancel_at IS NOT NULL AND will_cancel_at <= ?", gatewayType, true, now).
+		return tx.WithContext(ctx).
+			Preload("PricingPlanPeriod").
+			Where("gateway_type = ? AND will_cancel_at IS NOT NULL AND will_cancel_at <= ?", gatewayType, now).
 			Find(&subscribers)
 	})
 	if err != nil {

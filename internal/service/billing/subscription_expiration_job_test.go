@@ -71,13 +71,26 @@ func TestBillingService_GetExpiredSubscriptions(t *testing.T) {
 		createSubscriberWithBillingEnd(t, ctx, 103, true, &futureEnd)
 		createSubscriberWithBillingEnd(t, ctx, 104, true, nil)
 		createSubscriberWithBillingEnd(t, ctx, 105, false, &pastEnd)
+		pastDueWithinGrace := createSubscriberWithBillingEnd(t, ctx, 106, true, &pastEnd)
+		require.NoError(tb, ctx.DB().Model(&models.Subscriber{}).
+			Where("id = ?", pastDueWithinGrace.ID).
+			Update("payment_status", pluginCore.PaymentStatusPastDue).Error)
 
-		subscribers, err := service.GetExpiredSubscriptions(ctx, now)
+		subscribers, err := service.GetExpiredSubscriptions(ctx, now, 0, 100)
 		require.NoError(tb, err)
 		require.Len(tb, subscribers, 2)
 
 		userIDs := []uint{subscribers[0].UserID, subscribers[1].UserID}
 		assert.ElementsMatch(tb, []uint{101, 102}, userIDs)
+
+		first, err := service.GetExpiredSubscriptions(ctx, now, 0, 1)
+		require.NoError(tb, err)
+		require.Len(tb, first, 1)
+
+		second, err := service.GetExpiredSubscriptions(ctx, now, first[0].ID, 1)
+		require.NoError(tb, err)
+		require.Len(tb, second, 1)
+		assert.NotEqual(tb, first[0].ID, second[0].ID)
 	}, getBillingTestOptions())
 }
 
@@ -111,6 +124,9 @@ func TestBillingService_EntitlementChecksRespectBillingPeriodEnd(t *testing.T) {
 		createSubscriberWithBillingEnd(t, ctx, 301, true, nil)
 		createSubscriberWithBillingEnd(t, ctx, 302, true, &withinGraceEnd)
 		createSubscriberWithBillingEnd(t, ctx, 303, true, &beyondGraceEnd)
+		require.NoError(tb, ctx.DB().Model(&models.Subscriber{}).
+			Where("user_id IN ?", []uint{301, 302}).
+			Update("pricing_plan_period_id", 1).Error)
 
 		for _, userID := range []uint{301, 302} {
 			active, err := service.IsUserActiveSubscriber(ctx, userID)
@@ -166,6 +182,13 @@ func TestSubscriptionExpirationJob_DeactivatesAfterGraceAndResetsQuota(t *testin
 
 		expiredEnd := time.Now().UTC().Add(-subscription.GracePeriodDefault() - time.Hour)
 		subscriber := createSubscriberWithBillingEnd(t, ctx, 402, true, &expiredEnd)
+		willCancelAt := time.Now().UTC().Add(-30 * time.Minute)
+		require.NoError(tb, ctx.DB().Model(&models.Subscriber{}).
+			Where("id = ?", subscriber.ID).
+			Updates(map[string]any{
+				"pricing_plan_period_id": 1,
+				"will_cancel_at":         willCancelAt,
+			}).Error)
 
 		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(402)).Return(nil).Once()
 
@@ -176,10 +199,67 @@ func TestSubscriptionExpirationJob_DeactivatesAfterGraceAndResetsQuota(t *testin
 		require.NoError(tb, err)
 		assert.False(tb, stored.IsActive)
 		assert.Nil(tb, stored.PricingPlanPeriodID)
+		assert.Nil(tb, stored.WillCancelAt, "deactivation should clear pending gateway cancellation")
 
 		active, err := service.IsUserActiveSubscriber(ctx, 402)
 		require.NoError(tb, err)
 		assert.False(tb, active)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_CreateOrUpdateSubscriber_ClearsPastDueStatus(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+
+		pastEnd := time.Now().UTC().Add(-time.Hour)
+		subscriber := createSubscriberWithBillingEnd(t, ctx, 601, true, &pastEnd)
+		require.NoError(tb, ctx.DB().Model(&models.Subscriber{}).
+			Where("id = ?", subscriber.ID).
+			Update("payment_status", pluginCore.PaymentStatusPastDue).Error)
+
+		start := time.Now().UTC()
+		end := start.Add(30 * 24 * time.Hour)
+		err := service.CreateOrUpdateSubscriber(
+			context.Background(), subscriber.UserID, subscriber.GatewayType,
+			subscriber.ExternalID, subscriber.SubscriptionID, true, nil,
+			pluginCore.WithBillingPeriodStart(&start),
+			pluginCore.WithBillingPeriodEnd(&end),
+		)
+		require.NoError(tb, err)
+
+		stored, err := service.GetSubscriberByID(ctx, subscriber.ID)
+		require.NoError(tb, err)
+		assert.Equal(tb, pluginCore.PaymentStatusSucceeded, stored.PaymentStatus)
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_DeactivateExpiredSubscriber_SkipsRenewedSnapshot(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		now := time.Now().UTC()
+		expiredEnd := now.Add(-subscription.GracePeriodDefault() - time.Hour)
+		subscriber := createSubscriberWithBillingEnd(t, ctx, 602, true, &expiredEnd)
+
+		// Simulate a renewal between the expiration query and deactivation.
+		renewedEnd := now.Add(30 * 24 * time.Hour)
+		require.NoError(tb, ctx.DB().Model(&models.Subscriber{}).
+			Where("id = ?", subscriber.ID).
+			Update("billing_period_end", renewedEnd).Error)
+
+		deactivated, err := service.DeactivateExpiredSubscriber(ctx, subscriber.ID, subscriber.GatewayType, now)
+		require.NoError(tb, err)
+		assert.False(tb, deactivated)
+
+		stored, err := service.GetSubscriberByID(ctx, subscriber.ID)
+		require.NoError(tb, err)
+		assert.True(tb, stored.IsActive)
+		assert.NotNil(tb, stored.BillingPeriodEnd)
+		assert.WithinDuration(tb, renewedEnd, *stored.BillingPeriodEnd, time.Second)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
 	}, getBillingTestOptions())
 }
 
@@ -197,6 +277,9 @@ func TestSubscriptionExpirationJob_MixedExpiredAndFuture(t *testing.T) {
 		withinGrace := createSubscriberWithBillingEnd(t, ctx, 501, true, &withinGraceEnd)
 		expired := createSubscriberWithBillingEnd(t, ctx, 502, true, &expiredEnd)
 		future := createSubscriberWithBillingEnd(t, ctx, 503, true, &futureEnd)
+		require.NoError(tb, ctx.DB().Model(&models.Subscriber{}).
+			Where("id = ?", expired.ID).
+			Update("pricing_plan_period_id", 1).Error)
 
 		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(502)).Return(nil).Once()
 

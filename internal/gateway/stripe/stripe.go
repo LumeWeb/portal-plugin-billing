@@ -2329,10 +2329,21 @@ func (g *StripeGateway) buildEmbeddedCheckoutFragment(clientSecret string) ([]pl
 
 // getOrCreateStripeCustomer gets an existing or creates a new Stripe customer
 func (g *StripeGateway) getOrCreateStripeCustomer(ctx context.Context, userID uint, email string) (string, error) {
-	// Check if customer already exists in subscriber table
-	subscriber, err := g.billing.GetActiveSubscriber(ctx, userID, GatewayID)
-	if err == nil && subscriber != nil && subscriber.ExternalID != "" {
-		return subscriber.ExternalID, nil
+	// Identity lookup must not depend on entitlement: a returning customer
+	// whose period ended past grace still owns the same Stripe customer.
+	if g.billing != nil {
+		subscribers, err := g.billing.GetSubscribersByUserID(ctx, userID)
+		if err != nil {
+			g.logger.Warn("failed to load subscribers for existing Stripe customer",
+				zap.Uint("user_id", userID),
+				zap.Error(err))
+		} else {
+			for _, subscriber := range subscribers {
+				if subscriber.GatewayType == GatewayID && subscriber.ExternalID != "" {
+					return subscriber.ExternalID, nil
+				}
+			}
+		}
 	}
 
 	// Create new Stripe customer

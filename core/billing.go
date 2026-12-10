@@ -25,6 +25,9 @@ var ErrDeactivationQuotaReset = errors.New("quota reset failed after subscriber 
 // period ends, then the subscription is deactivated.
 const PaymentStatusPastDue = "past_due"
 
+// PaymentStatusSucceeded marks a subscription whose payment is current.
+const PaymentStatusSucceeded = "succeeded"
+
 // BillingService handles billing operations and webhook processing
 type BillingService interface {
 	core.Service
@@ -47,6 +50,9 @@ type BillingService interface {
 	DeactivateSubscriber(ctx context.Context, userID uint, gatewayType string) error
 	// DeactivateSubscriberStrict deactivates a subscriber and returns quota reset failures
 	DeactivateSubscriberStrict(ctx context.Context, userID uint, gatewayType string) error
+	// DeactivateExpiredSubscriber deactivates a subscriber only if its billing
+	// period is still expired, returning whether a row was deactivated.
+	DeactivateExpiredSubscriber(ctx context.Context, subscriberID uint, gatewayType string, now time.Time) (bool, error)
 	// GetActiveSubscriber returns an active subscriber for the given user and gateway
 	GetActiveSubscriber(ctx context.Context, userID uint, gatewayType string) (*Subscriber, error)
 	// GetSubscriberByExternalID returns a subscriber by external ID and gateway type
@@ -58,14 +64,16 @@ type BillingService interface {
 	IsUserActiveSubscriber(ctx context.Context, userID uint) (bool, error)
 	// GetActiveSubscribersByGateway returns all active subscribers for a specific gateway
 	GetActiveSubscribersByGateway(ctx context.Context, gatewayType string) ([]Subscriber, error)
-	// GetExpiredSubscriptions returns active subscribers whose billing period has
-	// ended, including those still inside their grace period.
-	GetExpiredSubscriptions(ctx context.Context, now time.Time) ([]Subscriber, error)
+	// GetExpiredSubscriptions returns a keyset-paginated batch of active
+	// subscribers whose billing period has ended, including those still inside
+	// their grace period when not already marked past due.
+	GetExpiredSubscriptions(ctx context.Context, now time.Time, afterID uint, limit int) ([]Subscriber, error)
 	// MarkSubscriberPastDue marks an active subscriber as past due without
 	// removing access. Used when a billing period ends and grace begins.
 	MarkSubscriberPastDue(ctx context.Context, userID uint, gatewayType string) error
-	// GetPendingCancellations returns subscribers with pending cancellations for a gateway
-	// These are subscribers with WillCancelAt set to a date in the past or equal to now
+	// GetPendingCancellations returns subscribers with pending cancellations
+	// for a gateway, including inactive rows whose gateway cancellation has
+	// not been reconciled yet.
 	GetPendingCancellations(ctx context.Context, gatewayType string, now time.Time) ([]Subscriber, error)
 	// GetActiveSubscription returns the first active subscription for a user across all gateways
 	GetActiveSubscription(ctx context.Context, userID uint) (*Subscriber, error)
