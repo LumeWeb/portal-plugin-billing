@@ -361,9 +361,14 @@ func (e *APIExtension) buildBalanceCoverage(ctx context.Context, userID uint64, 
 		return nil
 	}
 
+	nextRenewalAt := now
+	if subscriber.BillingPeriodEnd != nil && subscriber.BillingPeriodEnd.After(now) {
+		nextRenewalAt = *subscriber.BillingPeriodEnd
+	}
+
 	coverage := &dto.BalanceCoverage{
 		CoversNextRenewal: balance.GreaterThanOrEqual(price),
-		NextRenewalAt:     subscriber.BillingPeriodEnd,
+		NextRenewalAt:     &nextRenewalAt,
 		RenewalAmount:     &price,
 	}
 
@@ -377,10 +382,7 @@ func (e *APIExtension) buildBalanceCoverage(ctx context.Context, userID uint64, 
 	}
 	coverage.PeriodsCovered = int(periods)
 
-	start := now
-	if subscriber.BillingPeriodEnd != nil {
-		start = *subscriber.BillingPeriodEnd
-	}
+	start := nextRenewalAt
 	for i := int64(0); i < periods; i++ {
 		end, err := subscription.CalculatePeriodEnd(start, subscription.Cadence(period.Cadence), period.RollingDays)
 		if err != nil {

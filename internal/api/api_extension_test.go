@@ -141,6 +141,47 @@ func TestHandleGetBalance_Coverage(t *testing.T) {
 	}, getUserAPITestOptions())
 }
 
+func TestHandleGetBalance_CoverageAnchorsOverdueAtNow(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		ts := setupTest(ctx)
+		pricingSvc := core.GetService[*pluginCore.MockPricingService](ctx, pluginCore.PRICING_SERVICE)
+		ts.userSvc.EXPECT().AccountExists(mock.Anything, uint(1)).Return(true, nil, nil)
+
+		periodID := uint(9)
+		overdueAt := time.Now().UTC().Add(-6 * 24 * time.Hour).Truncate(time.Second)
+		subscriber := createMockSubscriber(1, "stripe", "cus_123", true, &periodID)
+		subscriber.BillingPeriodEnd = &overdueAt
+
+		ts.billingSvc.EXPECT().GetActiveSubscription(mock.Anything, uint(1)).Return(subscriber, nil).Once()
+		pricingSvc.EXPECT().GetPricingPlanPeriod(mock.Anything, periodID).Return(&internalModels.PricingPlanPeriod{
+			PricingPlanID: 5,
+			Cadence:       "monthly",
+			PriceUSD:      10,
+		}, nil).Once()
+		ts.creditSvc.EXPECT().GetUserBalance(mock.Anything, uint64(1)).Return(decimal.NewFromInt(25), nil).Once()
+
+		before := time.Now().UTC()
+		req, err := ts.createAuthenticatedRequest(ctx, "GET", "/api/account/billing/balance", nil, "1")
+		require.NoError(tb, err)
+		w := httptest.NewRecorder()
+		ts.router.ServeHTTP(w, req)
+		after := time.Now().UTC()
+
+		require.Equal(tb, http.StatusOK, w.Code)
+
+		var response dto.BalanceResponse
+		require.NoError(tb, json.Unmarshal(w.Body.Bytes(), &response))
+		require.NotNil(tb, response.Coverage)
+		require.NotNil(tb, response.Coverage.NextRenewalAt)
+		assert.False(tb, response.Coverage.NextRenewalAt.Before(before))
+		assert.False(tb, response.Coverage.NextRenewalAt.After(after))
+		assert.Equal(tb, 2, response.Coverage.PeriodsCovered)
+		require.NotNil(tb, response.Coverage.CoveredUntil)
+		assert.False(tb, response.Coverage.CoveredUntil.Before(before.AddDate(0, 2, 0)))
+		assert.False(tb, response.Coverage.CoveredUntil.After(after.AddDate(0, 2, 0)))
+	}, getUserAPITestOptions())
+}
+
 func TestHandleGetBalance_CoverageNilWhenCancelling(t *testing.T) {
 	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		ts := setupTest(ctx)
