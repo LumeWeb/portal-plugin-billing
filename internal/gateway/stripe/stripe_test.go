@@ -2513,6 +2513,37 @@ func TestStripeGateway_ActivateSubscriptionWithPeriodID_LookupErrorStillActivate
 	})
 }
 
+func TestStripeGateway_ActivateSubscriptionWithPeriodID_LookupErrorSkipsZeroQuotaReset(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		mockQuota, mockUsers, mockBilling, mockPricing := setupMockServices(ctx)
+
+		periodID := uint(200)
+		mockUsers.EXPECT().AccountExists(mock.Anything, TestUserID).Return(true, createTestUser(TestUserID), nil).Once()
+		mockBilling.EXPECT().GetSubscriberBySubscriptionID(mock.Anything, TestSubscriptionID, "stripe").
+			Return(nil, fmt.Errorf("temporary database error")).Once()
+		mockBilling.EXPECT().CreateOrUpdateSubscriber(
+			mock.Anything, TestUserID, "stripe", TestCustomerID, TestSubscriptionID, true, mock.Anything,
+		).Return(nil).Maybe()
+		mockPricing.EXPECT().GetPricingPlanPeriod(mock.Anything, periodID).Return(&billingModels.PricingPlanPeriod{
+			Model:         gorm.Model{ID: periodID},
+			PricingPlanID: 1,
+			QuotaPlanID:   0,
+		}, nil).Once()
+
+		gw := NewWithConfig(ctx.Logger(), ctx, testConfig(), mockQuota, mockUsers, mockBilling, mockPricing, nil)
+		subscription := &stripe.Subscription{
+			ID:       TestSubscriptionID,
+			Customer: &stripe.Customer{ID: TestCustomerID},
+		}
+
+		err := gw.activateSubscriptionWithPeriodID(ctx, TestUserID, subscription, stripe.Event{}, periodID)
+
+		assert.NoError(tb, err)
+		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
+		mockQuota.AssertNotCalled(tb, "AssignUserToPlan", mock.Anything, mock.Anything, mock.Anything)
+	})
+}
+
 func TestStripeGateway_ActivateSubscriptionWithPeriodID_MissingCustomerDoesNotChangeQuota(t *testing.T) {
 	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		mockQuota, mockUsers, mockBilling, mockPricing := setupMockServices(ctx)
