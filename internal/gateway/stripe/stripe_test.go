@@ -2513,7 +2513,7 @@ func TestStripeGateway_ActivateSubscriptionWithPeriodID_LookupErrorStillActivate
 	})
 }
 
-func TestStripeGateway_ActivateSubscriptionWithPeriodID_LookupErrorSkipsZeroQuotaReset(t *testing.T) {
+func TestStripeGateway_ActivateSubscriptionWithPeriodID_LookupErrorZeroQuotaResets(t *testing.T) {
 	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		mockQuota, mockUsers, mockBilling, mockPricing := setupMockServices(ctx)
 
@@ -2529,6 +2529,7 @@ func TestStripeGateway_ActivateSubscriptionWithPeriodID_LookupErrorSkipsZeroQuot
 			PricingPlanID: 1,
 			QuotaPlanID:   0,
 		}, nil).Once()
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, TestUserID).Return(nil).Once()
 
 		gw := NewWithConfig(ctx.Logger(), ctx, testConfig(), mockQuota, mockUsers, mockBilling, mockPricing, nil)
 		subscription := &stripe.Subscription{
@@ -2539,7 +2540,6 @@ func TestStripeGateway_ActivateSubscriptionWithPeriodID_LookupErrorSkipsZeroQuot
 		err := gw.activateSubscriptionWithPeriodID(ctx, TestUserID, subscription, stripe.Event{}, periodID)
 
 		assert.NoError(tb, err)
-		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
 		mockQuota.AssertNotCalled(tb, "AssignUserToPlan", mock.Anything, mock.Anything, mock.Anything)
 	})
 }

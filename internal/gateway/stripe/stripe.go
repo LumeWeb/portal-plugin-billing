@@ -1763,8 +1763,9 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 		previousSubscriber, lookupErr := g.billing.GetSubscriberBySubscriptionID(ctx, subscription.ID, GatewayID)
 		if lookupErr != nil {
 			// Quota application must not fail an otherwise valid activation.
-			// Leave the previous state unknown so a zero-quota period does not
-			// destructively reset an out-of-band assignment on a transient error.
+			// An unknown previous state is treated as a transition below so a
+			// downgrade lost to a transient read error cannot leave stale paid
+			// quota behind indefinitely.
 			g.logger.Error("failed to load existing subscriber",
 				zap.Error(lookupErr),
 				zap.Uint("user_id", userID),
@@ -1799,10 +1800,12 @@ func (g *StripeGateway) activateSubscriptionWithPeriodID(ctx context.Context, us
 	// plan are idempotent. A zero-quota period only resets the user when the
 	// plan actually changed, so unrelated subscription updates do not drop a
 	// paid user to the default quota. Activating a pending row also counts as
-	// a change even when checkout already stored the new period id.
-	planChanged := previousKnown && (previousPeriodID == nil ||
+	// a change even when checkout already stored the new period id. If the
+	// previous state could not be read, treat the activation as a transition
+	// rather than silently preserving a potentially stale quota assignment.
+	planChanged := !previousKnown || previousPeriodID == nil ||
 		*previousPeriodID != pricingPlanPeriodID ||
-		!previousWasActive)
+		!previousWasActive
 	if period.QuotaPlanID != 0 || planChanged {
 		g.assignQuotaPlan(ctx, user.ID, period)
 	}
