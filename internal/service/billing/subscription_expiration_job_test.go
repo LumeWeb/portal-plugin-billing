@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -260,6 +261,41 @@ func TestBillingService_DeactivateExpiredSubscriber_SkipsRenewedSnapshot(t *test
 		assert.NotNil(tb, stored.BillingPeriodEnd)
 		assert.WithinDuration(tb, renewedEnd, *stored.BillingPeriodEnd, time.Second)
 		mockQuota.AssertNotCalled(tb, "ResetUserQuotaPlan", mock.Anything, mock.Anything)
+	}, getBillingTestOptions())
+}
+
+func TestSubscriptionExpirationJob_QuotaResetFailureRetriesNextRun(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		expiredEnd := time.Now().UTC().Add(-subscription.GracePeriodDefault() - time.Hour)
+		subscriber := createSubscriberWithBillingEnd(t, ctx, 701, true, &expiredEnd)
+		require.NoError(tb, ctx.DB().Model(&models.Subscriber{}).
+			Where("id = ?", subscriber.ID).
+			Update("pricing_plan_period_id", 1).Error)
+
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(701)).
+			Return(errors.New("quota unavailable")).Once()
+		mockQuota.EXPECT().ResetUserQuotaPlan(mock.Anything, uint(701)).
+			Return(nil).Once()
+
+		err := NewSubscriptionExpirationJob().Run(ctx, context.Background())
+		require.NoError(tb, err)
+
+		stored, err := service.GetSubscriberByID(ctx, subscriber.ID)
+		require.NoError(tb, err)
+		assert.True(tb, stored.IsActive, "failed quota reset must roll back deactivation")
+		assert.NotNil(tb, stored.PricingPlanPeriodID)
+
+		err = NewSubscriptionExpirationJob().Run(ctx, context.Background())
+		require.NoError(tb, err)
+
+		stored, err = service.GetSubscriberByID(ctx, subscriber.ID)
+		require.NoError(tb, err)
+		assert.False(tb, stored.IsActive)
+		assert.Nil(tb, stored.PricingPlanPeriodID)
 	}, getBillingTestOptions())
 }
 

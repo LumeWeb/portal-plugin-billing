@@ -489,7 +489,7 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 // assign a new quota plan immediately are not interrupted.
 func (s *BillingServiceDefault) DeactivateSubscriber(ctx context.Context, userID uint, gatewayType string) error {
 	_, err := s.deactivateSubscriber(ctx, gatewayType,
-		"user_id = ? AND gateway_type = ?", []any{userID, gatewayType}, false)
+		"user_id = ? AND gateway_type = ?", []any{userID, gatewayType}, false, false)
 	return err
 }
 
@@ -498,7 +498,7 @@ func (s *BillingServiceDefault) DeactivateSubscriber(ctx context.Context, userID
 // assignment should use this variant so the failure is visible.
 func (s *BillingServiceDefault) DeactivateSubscriberStrict(ctx context.Context, userID uint, gatewayType string) error {
 	_, err := s.deactivateSubscriber(ctx, gatewayType,
-		"user_id = ? AND gateway_type = ?", []any{userID, gatewayType}, true)
+		"user_id = ? AND gateway_type = ?", []any{userID, gatewayType}, true, false)
 	return err
 }
 
@@ -510,10 +510,10 @@ func (s *BillingServiceDefault) DeactivateExpiredSubscriber(ctx context.Context,
 	graceCutoff := now.Add(-subscription.GracePeriodDefault())
 	return s.deactivateSubscriber(ctx, gatewayType,
 		"id = ? AND gateway_type = ? AND is_active = ? AND billing_period_end IS NOT NULL AND billing_period_end <= ?",
-		[]any{subscriberID, gatewayType, true, graceCutoff}, false)
+		[]any{subscriberID, gatewayType, true, graceCutoff}, false, true)
 }
 
-func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, gatewayType, baseWhere string, baseArgs []any, strictQuotaReset bool) (bool, error) {
+func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, gatewayType, baseWhere string, baseArgs []any, strictQuotaReset, requireQuotaReset bool) (bool, error) {
 	ctx, span := core.TraceMethod(ctx, "BillingServiceDefault.DeactivateSubscriber")
 	defer span.End()
 
@@ -524,9 +524,11 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, gatewa
 		func() error {
 			var deactivatedPaidSubscription bool
 			var userID uint
+			var quotaResetCommitted bool
 			err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
 				deactivated = false
 				deactivatedPaidSubscription = false
+				quotaResetCommitted = false
 				userID = 0
 
 				// Get the current subscriber before deactivating to save to history.
@@ -587,6 +589,32 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, gatewa
 				}
 				deactivated = deactivatedPaidSubscription || remaining.RowsAffected > 0
 
+				// The expiration path requires the quota reset before commit so a
+				// transient quota failure rolls the deactivation back and the next
+				// hourly sweep retries it. Other callers keep the best-effort or
+				// post-commit strict behavior.
+				if requireQuotaReset && deactivatedPaidSubscription && userID != 0 {
+					if s.quota == nil {
+						tx.Error = fmt.Errorf("quota service not configured; cannot reset quota for user %d", userID)
+						return tx
+					}
+
+					var activeCount int64
+					if err := activeEntitlementQuery(tx.WithContext(ctx).Model(&models.Subscriber{}), time.Now().UTC()).
+						Where("user_id = ? AND pricing_plan_period_id IS NOT NULL AND paused_at IS NULL", userID).
+						Count(&activeCount).Error; err != nil {
+						tx.Error = err
+						return tx
+					}
+					if activeCount == 0 {
+						if err := s.quota.ResetUserQuotaPlan(ctx, userID); err != nil {
+							tx.Error = err
+							return tx
+						}
+					}
+					quotaResetCommitted = true
+				}
+
 				// Record history only when a paid row was actually removed by
 				// this call. A stale expiration snapshot whose period was renewed
 				// must not write an ended-history entry.
@@ -618,7 +646,7 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, gatewa
 			// cancellation, expiry, or an admin database cancel. Only reset when
 			// the user has no remaining active subscription, since the quota plan
 			// is per user while deactivation is per gateway.
-			if s.quota != nil && deactivatedPaidSubscription && userID != 0 {
+			if s.quota != nil && deactivatedPaidSubscription && userID != 0 && !quotaResetCommitted {
 				active, activeErr := s.IsUserActiveSubscriber(ctx, userID)
 				if activeErr != nil {
 					s.Logger().Error("failed to check for remaining active subscriptions after subscriber deactivation",

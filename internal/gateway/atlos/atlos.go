@@ -234,20 +234,20 @@ var (
 
 // AtlosGateway implements the PaymentGateway interface for ATLOS payment widget
 type AtlosGateway struct {
-	coreCtx            core.Context
-	config             config.AtlosConfig
-	http               core.HTTPService
-	quota              quotaCore.QuotaService
-	users              core.UserService
-	billing            pluginCore.BillingService
-	pricing            pluginCore.PricingService
-	credit             pluginCore.CreditService
-	webhookCache       *WebhookNonceCache // x402 payment lookup cache
+	coreCtx      core.Context
+	config       config.AtlosConfig
+	http         core.HTTPService
+	quota        quotaCore.QuotaService
+	users        core.UserService
+	billing      pluginCore.BillingService
+	pricing      pluginCore.PricingService
+	credit       pluginCore.CreditService
+	webhookCache *WebhookNonceCache // x402 payment lookup cache
 
-	supportedAssetsMux     sync.RWMutex
+	supportedAssetsMux      sync.RWMutex
 	supportedAssetsFetchMux sync.Mutex // prevents stampede on cache expiry
-	supportedAssets        []pluginCore.SupportedAsset
-	supportedAssetsAt      time.Time
+	supportedAssets         []pluginCore.SupportedAsset
+	supportedAssetsAt       time.Time
 }
 
 const supportedAssetsTTL = 5 * time.Minute
@@ -273,7 +273,6 @@ func New(
 		pricing:      pricing,
 		credit:       credit,
 		webhookCache: NewWebhookNonceCache(),
-
 	}
 }
 
@@ -582,13 +581,29 @@ func (g *AtlosGateway) ReconcileCancellation(ctx context.Context, userID uint) e
 	ctx, span := core.TraceMethod(ctx, "AtlosGateway.ReconcileCancellation")
 	defer span.End()
 
-	// Get active subscriber
-	subscriber, err := g.billing.GetActiveSubscription(ctx, userID)
+	// Reconciliation needs the stored row, not an entitlement check: the
+	// billing period has typically already passed by the time the scheduled
+	// cancellation is reconciled. Prefer the row with a pending cancellation.
+	subscribers, err := g.billing.GetSubscribersByUserID(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("failed to get active subscription: %w", err)
+		return fmt.Errorf("failed to load subscriber: %w", err)
 	}
-	if subscriber == nil || subscriber.GatewayType != GatewayID {
-		return fmt.Errorf("no active ATLOS subscription found for user %d", userID)
+	var subscriber *pluginCore.Subscriber
+	for i := range subscribers {
+		candidate := &subscribers[i]
+		if candidate.GatewayType != GatewayID {
+			continue
+		}
+		if candidate.WillCancelAt != nil {
+			subscriber = candidate
+			break
+		}
+		if subscriber == nil {
+			subscriber = candidate
+		}
+	}
+	if subscriber == nil {
+		return fmt.Errorf("no ATLOS subscription found for user %d", userID)
 	}
 
 	if subscriber.WillCancelAt == nil {
