@@ -79,6 +79,12 @@ func GetPluginInfo() core.PluginInfo {
 					return billing.NewCancellationReconciliationJob(), nil
 				},
 			},
+			{
+				Name: "subscription_expiration",
+				Factory: func() (core.CronJob, error) {
+					return billing.NewSubscriptionExpirationJob(), nil
+				},
+			},
 		},
 		WebBundles: core.NewWebBundles(core.NewWebBundle(portal_plugin_billing.GetFS(), core.WithWebBundleTargetApps("dashboard"))),
 	}

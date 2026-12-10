@@ -15,6 +15,7 @@ import (
 	"go.lumeweb.com/portal-plugin-billing/internal/gateway"
 	"go.lumeweb.com/portal-plugin-billing/internal/gateway/atlos"
 	"go.lumeweb.com/portal-plugin-billing/internal/gateway/stripe"
+	"go.lumeweb.com/portal-plugin-billing/pkg/subscription"
 	quotaCore "go.lumeweb.com/portal-plugin-quota/core"
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/portal/db"
@@ -38,6 +39,15 @@ func (s *BillingServiceDefault) GetConfig() (any, error) {
 }
 
 var _ pluginCore.BillingService = (*BillingServiceDefault)(nil)
+
+// activeEntitlementQuery limits a subscriber query to rows that still grant
+// paid access. An ended billing period keeps access through the standard grace
+// period, and a missing end date means the subscription has no fixed expiry.
+func activeEntitlementQuery(tx *gorm.DB, now time.Time) *gorm.DB {
+	graceCutoff := now.Add(-subscription.GracePeriodDefault())
+	return tx.Where("is_active = ?", true).
+		Where("(billing_period_end IS NULL OR billing_period_end > ?)", graceCutoff)
+}
 
 // NewBillingService creates a new billing service with default registry
 func NewBillingService() (core.Service, []core.ContextBuilderOption, error) {
@@ -581,6 +591,20 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 	)
 }
 
+// MarkSubscriberPastDue records that a billing period ended without a renewal
+// while leaving access enabled for the grace period.
+func (s *BillingServiceDefault) MarkSubscriberPastDue(ctx context.Context, userID uint, gatewayType string) error {
+	ctx, span := core.TraceMethod(ctx, "BillingServiceDefault.MarkSubscriberPastDue")
+	defer span.End()
+
+	return db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
+		return tx.Model(&models.Subscriber{}).
+			Where("user_id = ? AND gateway_type = ? AND is_active = ? AND payment_status <> ?",
+				userID, gatewayType, true, pluginCore.PaymentStatusPastDue).
+			Update("payment_status", pluginCore.PaymentStatusPastDue)
+	})
+}
+
 func (s *BillingServiceDefault) PauseSubscriber(ctx context.Context, userID uint, gatewayType string) error {
 	ctx, span := core.TraceMethod(ctx, "BillingServiceDefault.PauseSubscriber")
 	defer span.End()
@@ -622,7 +646,8 @@ func (s *BillingServiceDefault) GetActiveSubscriber(ctx context.Context, userID 
 
 	var subscriber models.Subscriber
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Preload("PricingPlanPeriod").Where("user_id = ? AND gateway_type = ? AND is_active = ?", userID, gatewayType, true).
+		return activeEntitlementQuery(tx.Preload("PricingPlanPeriod"), time.Now().UTC()).
+			Where("user_id = ? AND gateway_type = ?", userID, gatewayType).
 			First(&subscriber)
 	})
 	if err != nil {
@@ -678,9 +703,8 @@ func (s *BillingServiceDefault) IsUserActiveSubscriber(ctx context.Context, user
 
 	var count int64
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.WithContext(ctx).
-			Model(&models.Subscriber{}).
-			Where("user_id = ? AND is_active = ? AND pricing_plan_period_id IS NOT NULL AND paused_at IS NULL", userID, true).
+		return activeEntitlementQuery(tx.WithContext(ctx).Model(&models.Subscriber{}), time.Now().UTC()).
+			Where("user_id = ? AND pricing_plan_period_id IS NOT NULL AND paused_at IS NULL", userID).
 			Count(&count)
 	})
 	return count > 0, err
@@ -692,7 +716,28 @@ func (s *BillingServiceDefault) GetActiveSubscribersByGateway(ctx context.Contex
 
 	var subscribers []models.Subscriber
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Preload("PricingPlanPeriod").Where("gateway_type = ? AND is_active = ?", gatewayType, true).
+		return activeEntitlementQuery(tx.Preload("PricingPlanPeriod"), time.Now().UTC()).
+			Where("gateway_type = ?", gatewayType).
+			Find(&subscribers)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	result := lo.Map(subscribers, func(sub models.Subscriber, _ int) pluginCore.Subscriber {
+		return sub
+	})
+	return result, nil
+}
+
+func (s *BillingServiceDefault) GetExpiredSubscriptions(ctx context.Context, now time.Time) ([]pluginCore.Subscriber, error) {
+	ctx, span := core.TraceMethod(ctx, "BillingServiceDefault.GetExpiredSubscriptions")
+	defer span.End()
+
+	var subscribers []models.Subscriber
+	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
+		return tx.Preload("PricingPlanPeriod").
+			Where("is_active = ? AND billing_period_end IS NOT NULL AND billing_period_end < ?", true, now).
 			Find(&subscribers)
 	})
 	if err != nil {
@@ -711,7 +756,8 @@ func (s *BillingServiceDefault) GetActiveSubscription(ctx context.Context, userI
 
 	var subscriber models.Subscriber
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Preload("PricingPlanPeriod").Where("user_id = ? AND is_active = ?", userID, true).
+		return activeEntitlementQuery(tx.Preload("PricingPlanPeriod"), time.Now().UTC()).
+			Where("user_id = ?", userID).
 			First(&subscriber)
 	})
 	if err != nil {
@@ -914,7 +960,9 @@ func (s *BillingServiceDefault) UpdateSubscriberPlan(ctx context.Context, userID
 	// Find the active subscriber for this user and gateway
 	var subscriber models.Subscriber
 	err = db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Where("user_id = ? AND gateway_type = ? AND is_active = ?", userID, gatewayType, true).First(&subscriber)
+		return activeEntitlementQuery(tx, time.Now().UTC()).
+			Where("user_id = ? AND gateway_type = ?", userID, gatewayType).
+			First(&subscriber)
 	})
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

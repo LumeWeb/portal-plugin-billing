@@ -20,6 +20,11 @@ const BILLING_SERVICE = "billing"
 // deactivation with a warning instead of treating it as a total failure.
 var ErrDeactivationQuotaReset = errors.New("quota reset failed after subscriber deactivation")
 
+// PaymentStatusPastDue marks a subscription whose billing period ended and
+// which is currently inside its grace period. Access continues until the grace
+// period ends, then the subscription is deactivated.
+const PaymentStatusPastDue = "past_due"
+
 // BillingService handles billing operations and webhook processing
 type BillingService interface {
 	core.Service
@@ -53,6 +58,12 @@ type BillingService interface {
 	IsUserActiveSubscriber(ctx context.Context, userID uint) (bool, error)
 	// GetActiveSubscribersByGateway returns all active subscribers for a specific gateway
 	GetActiveSubscribersByGateway(ctx context.Context, gatewayType string) ([]Subscriber, error)
+	// GetExpiredSubscriptions returns active subscribers whose billing period has
+	// ended, including those still inside their grace period.
+	GetExpiredSubscriptions(ctx context.Context, now time.Time) ([]Subscriber, error)
+	// MarkSubscriberPastDue marks an active subscriber as past due without
+	// removing access. Used when a billing period ends and grace begins.
+	MarkSubscriberPastDue(ctx context.Context, userID uint, gatewayType string) error
 	// GetPendingCancellations returns subscribers with pending cancellations for a gateway
 	// These are subscribers with WillCancelAt set to a date in the past or equal to now
 	GetPendingCancellations(ctx context.Context, gatewayType string, now time.Time) ([]Subscriber, error)
