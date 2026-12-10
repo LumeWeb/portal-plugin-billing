@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.lumeweb.com/portal-plugin-billing/internal/db/models"
@@ -13,6 +14,11 @@ import (
 type Subscriber = models.Subscriber
 
 const BILLING_SERVICE = "billing"
+
+// ErrDeactivationQuotaReset marks a deactivation that committed but could not
+// clear the user's paid quota plan. Callers may report the completed
+// deactivation with a warning instead of treating it as a total failure.
+var ErrDeactivationQuotaReset = errors.New("quota reset failed after subscriber deactivation")
 
 // BillingService handles billing operations and webhook processing
 type BillingService interface {
@@ -42,7 +48,8 @@ type BillingService interface {
 	GetSubscriberByExternalID(ctx context.Context, externalID, gatewayType string) (*Subscriber, error)
 	// GetSubscriberBySubscriptionID returns a subscriber by subscription ID and gateway type
 	GetSubscriberBySubscriptionID(ctx context.Context, subscriptionID, gatewayType string) (*Subscriber, error)
-	// IsUserActiveSubscriber checks if a user has an active subscription with any gateway
+	// IsUserActiveSubscriber checks if a user has an active, non-paused paid
+	// subscription with any gateway
 	IsUserActiveSubscriber(ctx context.Context, userID uint) (bool, error)
 	// GetActiveSubscribersByGateway returns all active subscribers for a specific gateway
 	GetActiveSubscribersByGateway(ctx context.Context, gatewayType string) ([]Subscriber, error)

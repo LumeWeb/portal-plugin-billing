@@ -544,7 +544,7 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 						zap.String("gateway_type", gatewayType),
 						zap.Error(activeErr))
 					if strictQuotaReset {
-						return fmt.Errorf("failed to check remaining active subscriptions: %w", activeErr)
+						return fmt.Errorf("%w: failed to check remaining active subscriptions: %w", pluginCore.ErrDeactivationQuotaReset, activeErr)
 					}
 					return nil
 				}
@@ -555,7 +555,7 @@ func (s *BillingServiceDefault) deactivateSubscriber(ctx context.Context, userID
 							zap.String("gateway_type", gatewayType),
 							zap.Error(err))
 						if strictQuotaReset {
-							return fmt.Errorf("failed to reset quota plan after subscriber deactivation: %w", err)
+							return fmt.Errorf("%w: %w", pluginCore.ErrDeactivationQuotaReset, err)
 						}
 					}
 				}
@@ -664,7 +664,7 @@ func (s *BillingServiceDefault) IsUserActiveSubscriber(ctx context.Context, user
 	var count int64
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
 		return tx.Model(&models.Subscriber{}).
-			Where("user_id = ? AND is_active = ?", userID, true).
+			Where("user_id = ? AND is_active = ? AND pricing_plan_period_id IS NOT NULL AND paused_at IS NULL", userID, true).
 			Count(&count)
 	})
 	return count > 0, err
