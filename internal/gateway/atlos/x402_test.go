@@ -152,19 +152,32 @@ func TestTokenEIP712Version(t *testing.T) {
 	assert.Equal(t, "1", tokenEIP712Version("unknown"))
 }
 
-// --- Regression: Webhook amount mismatch sets nonce to "mismatch" status (Kody) ---
+// --- Top-up webhook credits the actual PaidAmount even when swap output drifts ---
 
-func TestRegression_WebhookAmountMismatch_SetsMismatchStatus(t *testing.T) {
+func TestTopUpWebhook_AmountDrift_CreditsActualAmount(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		db := ctx.DB()
+
+		mockCredit := pluginCore.NewMockCreditService(t)
+		nonce := "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		paid := decimal.NewFromFloat(5.03)
+		mockCredit.EXPECT().IssueCreditWithIdempotency(
+			mock.Anything,
+			uint64(42),
+			pluginCore.TransactionTypeCharge,
+			paid,
+			pluginCore.ReferenceTypeX402Payment,
+			"x402-"+nonce,
+			mock.Anything,
+			uint64(0),
+		).Return(nil).Once()
 
 		gw := &AtlosGateway{
 			coreCtx:      ctx,
 			webhookCache: NewWebhookNonceCache(),
+			credit:       mockCredit,
 		}
 
-		// Insert a pending nonce with $5.00 expected amount.
-		nonce := "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		require.NoError(t, db.Create(&x402Nonce{
 			Nonce:       nonce,
 			UserID:      42,
@@ -175,27 +188,64 @@ func TestRegression_WebhookAmountMismatch_SetsMismatchStatus(t *testing.T) {
 			ExpiresAt:   time.Now().Add(5 * time.Minute),
 		}).Error)
 
-		// Webhook reports ATLOS paid $3.00 — mismatch.
 		notification := atlos.PostbackNotification{
 			OrderId:       fmt.Sprintf("x402-%s-usdc-8453", nonce),
-			PaidAmount:    3.00,
-			TransactionId: "tx-mismatch-001",
+			PaidAmount:    5.03,
+			TransactionId: "tx-drift-001",
 		}
 
-		err := gw.handleX402Webhook(context.Background(), notification)
-		require.NoError(t, err)
+		require.NoError(t, gw.handleX402Webhook(context.Background(), notification))
 
-		// Verify nonce is now "mismatch" status with the transaction reference.
 		var record x402Nonce
 		require.NoError(t, db.Where("nonce = ?", nonce).First(&record).Error)
-		assert.Equal(t, x402.NonceStatusMismatch, x402.NonceStatus(record.Status))
-		assert.Equal(t, "tx-mismatch-001", record.Reference)
+		assert.Equal(t, x402.NonceStatusSettled, x402.NonceStatus(record.Status))
+		assert.Equal(t, "tx-drift-001", record.Reference)
+		require.NotNil(t, record.ReceivedAmount)
+		assert.True(t, record.ReceivedAmount.Equal(paid))
 
-		// ConfirmPayment should now return a permanent error, not ErrPaymentPending.
-		_, err = gw.ConfirmPayment(context.Background(), nonce, decimal.NewFromFloat(5.00))
+		confirmation, err := gw.ConfirmPayment(context.Background(), nonce, decimal.NewFromFloat(5.00))
+		require.NoError(t, err)
+		require.NotNil(t, confirmation)
+		assert.True(t, confirmation.Amount.Equal(paid))
+		assert.True(t, confirmation.ReceivedAmount.Equal(paid))
+
+		// ATLOS retries the webhook: the pending->settled guard plus the
+		// idempotency key must prevent a second credit.
+		require.NoError(t, gw.handleX402Webhook(context.Background(), notification))
+	}, getAtlosX402TestOptions())
+}
+
+func TestTopUpWebhook_RejectsNonPositivePaidAmount(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		mockCredit := pluginCore.NewMockCreditService(t)
+		gw := &AtlosGateway{
+			coreCtx:      ctx,
+			webhookCache: NewWebhookNonceCache(),
+			credit:       mockCredit,
+		}
+
+		nonce := "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		require.NoError(t, ctx.DB().Create(&x402Nonce{
+			Nonce:       nonce,
+			UserID:      42,
+			Amount:      decimal.NewFromFloat(5.00),
+			Wallet:      "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			GatewayType: "atlos",
+			Status:      "pending",
+			ExpiresAt:   time.Now().Add(5 * time.Minute),
+		}).Error)
+
+		err := gw.handleX402Webhook(context.Background(), atlos.PostbackNotification{
+			OrderId:       fmt.Sprintf("x402-%s-usdc-8453", nonce),
+			PaidAmount:    0,
+			TransactionId: "tx-zero-001",
+		})
 		require.Error(t, err)
-		assert.NotContains(t, err.Error(), "pending")
-		assert.Contains(t, err.Error(), "mismatch")
+
+		var record x402Nonce
+		require.NoError(t, ctx.DB().Where("nonce = ?", nonce).First(&record).Error)
+		assert.Equal(t, "pending", record.Status)
+		mockCredit.AssertNotCalled(t, "IssueCreditWithIdempotency", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	}, getAtlosX402TestOptions())
 }
 
@@ -332,11 +382,11 @@ func TestRegression_NonceFitsInDBColumn(t *testing.T) {
 
 // --- Regression: ConfirmPayment returns DB errors, not ErrPaymentPending ---
 
-func TestRegression_ConfirmPayment_DBErrorOnMismatchCheck_ReturnsError(t *testing.T) {
+func TestRegression_ConfirmPayment_DBErrorOnSettledQuery_ReturnsError(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		db := ctx.DB()
 
-		// Drop the nonces table so the mismatch status query fails.
+		// Drop the nonces table so the settled-nonce query fails.
 		require.NoError(t, db.Migrator().DropTable("billing_x402_nonces"))
 
 		gw := &AtlosGateway{coreCtx: ctx}
@@ -346,6 +396,6 @@ func TestRegression_ConfirmPayment_DBErrorOnMismatchCheck_ReturnsError(t *testin
 		require.Error(t, err)
 		// Must NOT be ErrPaymentPending — it should be a real DB error.
 		assert.NotContains(t, err.Error(), "pending")
-		assert.Contains(t, err.Error(), "failed to query mismatch status")
+		assert.Contains(t, err.Error(), "failed to query settled nonce")
 	}, getAtlosX402TestOptions())
 }

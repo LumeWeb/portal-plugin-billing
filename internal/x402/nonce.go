@@ -17,7 +17,7 @@ const (
 	NonceStatusPending  NonceStatus = "pending"
 	NonceStatusSettled  NonceStatus = "settled"
 	NonceStatusExpired  NonceStatus = "expired"
-	NonceStatusMismatch NonceStatus = "mismatch" // ATLOS paid a different amount than challenged
+	NonceStatusMismatch NonceStatus = "mismatch" // Legacy: pre-actual-credit mismatches; no longer set by the webhook
 )
 
 type NonceStore interface {
@@ -48,8 +48,9 @@ type X402Nonce struct {
 	Wallet           string           `gorm:"size:64;not null"` // challenge wallet (lowercased) — signer must match
 	GatewayType      string           `gorm:"size:32;not null"`
 	Status           NonceStatus      `gorm:"size:16;not null;default:'pending'"`
-	Reference        string           `gorm:"size:128;default:null"` // transaction reference when settled
-	ChallengeAccepts string           `gorm:"type:text;default:null"` // JSON of accepted payment requirements from challenge
+	Reference        string           `gorm:"size:128;default:null"`            // transaction reference when settled
+	ReceivedAmount   *decimal.Decimal `gorm:"type:decimal(20,10);default:null"` // actual ATLOS PaidAmount, may differ from Amount
+	ChallengeAccepts string           `gorm:"type:text;default:null"`           // JSON of accepted payment requirements from challenge
 	ExpiresAt        time.Time        `gorm:"not null"`
 	CreatedAt        time.Time
 	SettledAt        *time.Time

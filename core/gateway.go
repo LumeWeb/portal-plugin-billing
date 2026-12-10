@@ -594,17 +594,23 @@ type X402PendingResponse struct {
 
 // X402PaymentResponse is returned on successful x402 payment + credit issuance.
 type X402PaymentResponse struct {
-	CreditBalance string `json:"credit_balance"`
-	AmountPaid    string `json:"amount_paid"`
-	Currency      string `json:"currency"`
-	Token         string `json:"token,omitempty"`
+	CreditBalance  string `json:"credit_balance"`
+	AmountPaid     string `json:"amount_paid"`
+	CreditedAmount string `json:"credited_amount"`
+	ReceivedAmount string `json:"received_amount"`
+	Currency       string `json:"currency"`
+	Message        string `json:"message,omitempty"`
+	Token          string `json:"token,omitempty"`
 }
 
-// PaymentConfirmation contains the result of a confirmed payment
+// PaymentConfirmation contains the result of a confirmed payment.
+// Amount is the amount credited to the ledger. ReceivedAmount is the amount
+// ATLOS reported as actually paid; they are normally equal for top-ups.
 type PaymentConfirmation struct {
-	Amount    decimal.Decimal
-	Currency  string
-	Reference string // tx hash, session id, etc.
+	Amount         decimal.Decimal
+	ReceivedAmount decimal.Decimal
+	Currency       string
+	Reference      string // tx hash, session id, etc.
 }
 
 // IsPaymentProcessor checks if the gateway implements PaymentProcessor.
