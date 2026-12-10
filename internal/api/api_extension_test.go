@@ -1864,6 +1864,28 @@ func TestHandleGetCheckoutUI_FreePlanRejected(t *testing.T) {
 	}, getUserAPITestOptions())
 }
 
+func TestHandleGetCheckoutUI_PeriodNotInPlan(t *testing.T) {
+	coreTesting.RunTestCase(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		ts := setupTest(ctx)
+
+		planID := uint(6)
+
+		ts.userSvc.EXPECT().AccountExists(mock.Anything, uint(1)).Return(true, nil, nil)
+		ts.billingSvc.EXPECT().GetCheckoutUI(mock.Anything, uint(1), planID, "stripe", uint(9)).
+			Return(nil, fmt.Errorf("%w: pricing period 9 not found for plan 6", billingService.ErrCheckoutPeriodNotInPlan)).Once()
+
+		req := ctx.NewAPIRequest("GET", "/api/account/billing/checkout/ui/"+strconv.Itoa(int(planID))+"?period_id=9", nil)
+		token := coreTesting.CreateTestLoginToken(ctx.T(), ctx, "1")
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+
+		ts.router.ServeHTTP(w, req)
+
+		assert.Equal(tb, http.StatusBadRequest, w.Code)
+		requireErrorResponse(tb, w, "CheckoutPeriodNotInPlan")
+	}, getUserAPITestOptions())
+}
+
 func TestHandleGetCheckoutUI_RequestBodyParsing(t *testing.T) {
 	// This test name is misleading - endpoint uses GET with path params, not POST with body
 	// Renaming to match actual implementation

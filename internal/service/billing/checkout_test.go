@@ -336,9 +336,31 @@ func TestBillingService_GetCheckoutUI_RejectsPeriodOutsidePlan(t *testing.T) {
 		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(6)).Return([]*models.PricingPlanPeriod{paidPeriod}, nil)
 		result, err = service.GetCheckoutUI(ctx, 1, 6, "stripe", 9)
 		assert.Nil(tb, result)
-		assert.Error(tb, err)
+		assert.ErrorIs(tb, err, ErrCheckoutPeriodNotInPlan)
 		assert.NotErrorIs(tb, err, ErrFreePlanNoCheckout)
 		assert.Contains(tb, err.Error(), "pricing period 9 not found for plan 6")
+	}, getBillingTestOptions())
+}
+
+func TestBillingService_GetCheckoutUI_RejectsPlanWithoutPeriods(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		pricingSvc := core.GetService[*pluginCore.MockPricingService](ctx, pluginCore.PRICING_SERVICE)
+
+		pricingSvc.EXPECT().GetPricingPlan(mock.Anything, uint(7)).Return(&models.PricingPlan{
+			Model:    gorm.Model{ID: 7},
+			Name:     "Unconfigured",
+			IsActive: true,
+			IsPublic: true,
+		}, nil)
+		pricingSvc.EXPECT().GetPricingPlanPeriods(mock.Anything, uint(7)).Return([]*models.PricingPlanPeriod{}, nil)
+
+		result, err := service.GetCheckoutUI(ctx, 1, 7, "stripe", 12)
+
+		assert.Nil(tb, result)
+		require.Error(tb, err)
+		assert.NotErrorIs(tb, err, ErrFreePlanNoCheckout)
+		assert.Contains(tb, err.Error(), "no pricing periods configured for plan 7")
 	}, getBillingTestOptions())
 }
 

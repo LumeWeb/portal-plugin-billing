@@ -71,6 +71,7 @@ const (
 	ErrKeyCheckoutSubscriptionActive core.ErrorType = "CHECKOUT_SUBSCRIPTION_ACTIVE"
 	ErrKeyCheckoutUIGenerationFailed core.ErrorType = "CHECKOUT_UI_GENERATION_FAILED"
 	ErrKeyFreePlanNoCheckout         core.ErrorType = "FREE_PLAN_NO_CHECKOUT"
+	ErrKeyCheckoutPeriodNotInPlan    core.ErrorType = "CHECKOUT_PERIOD_NOT_IN_PLAN"
 
 	// Management errors
 	ErrKeyManagementCapabilitiesFailed core.ErrorType = "MANAGEMENT_CAPABILITIES_FAILED"
@@ -120,6 +121,7 @@ func init() {
 		ErrKeyCheckoutSubscriptionActive: {Key: ErrKeyCheckoutSubscriptionActive, Message: "Checkout subscription already active"},
 		ErrKeyCheckoutUIGenerationFailed: {Key: ErrKeyCheckoutUIGenerationFailed, Message: "Failed to generate checkout UI"},
 		ErrKeyFreePlanNoCheckout:         {Key: ErrKeyFreePlanNoCheckout, Message: "The free plan is included by default and does not require checkout"},
+		ErrKeyCheckoutPeriodNotInPlan:    {Key: ErrKeyCheckoutPeriodNotInPlan, Message: "Pricing period does not belong to the selected plan"},
 		ErrKeyPaymentGatewayFailed:       {Key: ErrKeyPaymentGatewayFailed, Message: "Failed to get payment gateway"},
 
 		// Webhook errors
@@ -191,6 +193,7 @@ func init() {
 		ErrKeyCheckoutSubscriptionActive: http.StatusConflict,
 		ErrKeyCheckoutUIGenerationFailed: http.StatusInternalServerError,
 		ErrKeyFreePlanNoCheckout:         http.StatusConflict,
+		ErrKeyCheckoutPeriodNotInPlan:    http.StatusBadRequest,
 		ErrKeyPaymentGatewayFailed:       http.StatusInternalServerError,
 
 		// Webhook errors

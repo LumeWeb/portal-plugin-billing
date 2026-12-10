@@ -61,10 +61,13 @@ func (s *BillingServiceDefault) GetCheckoutUI(
 	}
 
 	if !periodFound {
+		if len(periods) == 0 {
+			return nil, fmt.Errorf("no pricing periods configured for plan %d", planID)
+		}
 		if !planHasPaidPeriod {
 			return nil, ErrFreePlanNoCheckout
 		}
-		return nil, fmt.Errorf("pricing period %d not found for plan %d", periodID, planID)
+		return nil, fmt.Errorf("%w: pricing period %d not found for plan %d", ErrCheckoutPeriodNotInPlan, periodID, planID)
 	}
 
 	// 4. Reject free periods before any gateway is involved. The default quota
@@ -99,4 +102,7 @@ var (
 	// ErrFreePlanNoCheckout is returned for $0 pricing periods. The free tier
 	// comes from the default quota plan and must never reach a payment gateway.
 	ErrFreePlanNoCheckout = errors.New("the free plan is included by default and does not require checkout")
+	// ErrCheckoutPeriodNotInPlan is returned when the requested period does not
+	// belong to the requested plan.
+	ErrCheckoutPeriodNotInPlan = errors.New("pricing period does not belong to plan")
 )
