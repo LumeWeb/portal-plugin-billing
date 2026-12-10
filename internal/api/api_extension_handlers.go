@@ -350,6 +350,11 @@ func (e *APIExtension) buildBalanceCoverage(ctx context.Context, userID uint64, 
 	if subscriber.WillCancelAt != nil {
 		return nil
 	}
+	// Gateway-managed renewals are charged by the gateway, not from the
+	// prepaid ledger, so a coverage preview would be misleading.
+	if subscriber.SubscriptionID != "" || subscriber.ExternalID != "" {
+		return nil
+	}
 
 	period, err := e.pricingService.GetPricingPlanPeriod(ctx, *subscriber.PricingPlanPeriodID)
 	if err != nil || period == nil {
@@ -358,6 +363,9 @@ func (e *APIExtension) buildBalanceCoverage(ctx context.Context, userID uint64, 
 
 	price := decimal.NewFromFloat(period.PriceUSD)
 	if !price.GreaterThan(decimal.Zero) {
+		return nil
+	}
+	if err := ledger.GetGlobalRegistry().ValidateAmount(pluginCore.TransactionTypeTime, price); err != nil {
 		return nil
 	}
 
