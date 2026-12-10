@@ -79,10 +79,10 @@ func TestBillingService_GetExpiredSubscriptions(t *testing.T) {
 
 		subscribers, err := service.GetExpiredSubscriptions(ctx, now, 0, 100)
 		require.NoError(tb, err)
-		require.Len(tb, subscribers, 2)
+		require.Len(tb, subscribers, 3)
 
-		userIDs := []uint{subscribers[0].UserID, subscribers[1].UserID}
-		assert.ElementsMatch(tb, []uint{101, 102}, userIDs)
+		userIDs := []uint{subscribers[0].UserID, subscribers[1].UserID, subscribers[2].UserID}
+		assert.ElementsMatch(tb, []uint{101, 102, 106}, userIDs)
 
 		first, err := service.GetExpiredSubscriptions(ctx, now, 0, 1)
 		require.NoError(tb, err)

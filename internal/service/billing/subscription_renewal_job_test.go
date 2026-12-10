@@ -128,8 +128,8 @@ func TestBillingService_RenewSubscriptionFromBalance_Funded(t *testing.T) {
 		assert.Equal(tb, "succeeded", stored.PaymentStatus)
 		require.NotNil(tb, stored.BillingPeriodStart)
 		require.NotNil(tb, stored.BillingPeriodEnd)
-		assert.True(tb, stored.BillingPeriodStart.Equal(oldEnd))
-		assert.True(tb, stored.BillingPeriodEnd.Equal(oldEnd.AddDate(0, 1, 0)))
+		assert.True(tb, stored.BillingPeriodStart.Equal(now))
+		assert.True(tb, stored.BillingPeriodEnd.Equal(now.AddDate(0, 1, 0)))
 
 		assert.Equal(tb, int64(1), countRenewalDebits(t, ctx, 601))
 		assert.True(tb, getTestBalance(t, ctx, 601).Equal(decimal.NewFromInt(90)))
@@ -350,7 +350,55 @@ func TestRenewSubscriptionFromBalance_RollingPeriod(t *testing.T) {
 		require.NoError(tb, err)
 		assert.Equal(tb, pluginCore.SubscriptionRenewalStatusRenewed, result.Status)
 		require.NotNil(tb, result.BillingPeriodEnd)
-		assert.True(tb, result.BillingPeriodEnd.Equal(oldEnd.AddDate(0, 0, 14)))
+		assert.True(tb, result.BillingPeriodEnd.Equal(now.AddDate(0, 0, 14)))
+	}, getBillingTestOptions())
+}
+
+func TestRenewSubscriptionFromBalance_RejectsPriceOutsideLedgerBounds(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+
+		now := time.Now().UTC()
+		oldEnd := now.Add(-time.Hour).Truncate(time.Second)
+		period := createRenewalPeriod(t, ctx, 52, 0.5, 7)
+		subscriber := createRenewableSubscription(t, ctx, 612, period.ID, oldEnd)
+		seedCredit(t, ctx, 612, 100)
+
+		result, err := service.RenewSubscriptionFromBalance(ctx, subscriber.ID, now)
+		require.NoError(tb, err)
+		assert.Equal(tb, pluginCore.SubscriptionRenewalStatusNotRenewable, result.Status)
+		assert.Equal(tb, int64(0), countRenewalDebits(t, ctx, 612))
+	}, getBillingTestOptions())
+}
+
+func TestRenewSubscriptionFromBalance_TopUpDuringGraceRetries(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+		mockQuota := core.GetService[*quotaCore.MockQuotaService](ctx, quotaCore.QUOTA_SERVICE)
+
+		now := time.Now().UTC()
+		oldEnd := now.Add(-time.Hour).Truncate(time.Second)
+		period := createRenewalPeriod(t, ctx, 53, 10, 7)
+		subscriber := createRenewableSubscription(t, ctx, 613, period.ID, oldEnd)
+
+		// First sweep cannot fund the renewal.
+		require.NoError(tb, NewSubscriptionRenewalJob().Run(ctx, context.Background()))
+		stored, err := service.GetSubscriberByID(ctx, subscriber.ID)
+		require.NoError(tb, err)
+		assert.Equal(tb, pluginCore.PaymentStatusPastDue, stored.PaymentStatus)
+
+		// A top-up during grace must be picked up by the next sweep.
+		seedCredit(t, ctx, 613, 10)
+		mockQuota.EXPECT().AssignUserToPlan(mock.Anything, uint(613), uint(7)).Return(nil).Once()
+		require.NoError(tb, NewSubscriptionRenewalJob().Run(ctx, context.Background()))
+
+		stored, err = service.GetSubscriberByID(ctx, subscriber.ID)
+		require.NoError(tb, err)
+		assert.Equal(tb, pluginCore.PaymentStatusSucceeded, stored.PaymentStatus)
+		assert.True(tb, stored.BillingPeriodEnd.After(oldEnd))
+		assert.Equal(tb, int64(1), countRenewalDebits(t, ctx, 613))
 	}, getBillingTestOptions())
 }
 

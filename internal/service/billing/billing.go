@@ -877,17 +877,13 @@ func (s *BillingServiceDefault) GetExpiredSubscriptions(ctx context.Context, now
 	if limit <= 0 {
 		limit = 100
 	}
-	graceCutoff := now.Add(-subscription.GracePeriodDefault())
-
 	var subscribers []models.Subscriber
 	err := db.RetryableComponentTransaction(s, ctx, func(tx *gorm.DB) *gorm.DB {
 		return tx.WithContext(ctx).
 			Preload("PricingPlanPeriod").
 			Where("is_active = ? AND billing_period_end IS NOT NULL AND billing_period_end < ?", true, now).
-			// Rows already marked past due inside grace do not need to be marked
-			// again, but still need to be returned once grace ends so they can
-			// be deactivated.
-			Where("(payment_status <> ? OR billing_period_end <= ?)", pluginCore.PaymentStatusPastDue, graceCutoff).
+			// Past-due rows remain candidates so a top-up during grace can be
+			// retried on the next sweep. Marking is idempotent.
 			Where("id > ?", afterID).
 			Order("id ASC").
 			Limit(limit).
@@ -961,8 +957,12 @@ func (s *BillingServiceDefault) RenewSubscriptionFromBalance(ctx context.Context
 			result.Status = pluginCore.SubscriptionRenewalStatusNotRenewable
 			return tx
 		}
+		if err := ledger.GetGlobalRegistry().ValidateAmount(pluginCore.TransactionTypeTime, price); err != nil {
+			result.Status = pluginCore.SubscriptionRenewalStatusNotRenewable
+			return tx
+		}
 
-		newStart := subscriber.BillingPeriodEnd.UTC()
+		newStart := now.UTC()
 		newEnd, err := subscription.CalculatePeriodEnd(
 			newStart,
 			subscription.Cadence(period.Cadence),
