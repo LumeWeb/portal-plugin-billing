@@ -468,7 +468,13 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 					if createResult.Error != nil {
 						return createResult
 					}
-					createdNewSubscription = true
+					// On MySQL the ON CONFLICT clause degrades to ON DUPLICATE KEY
+					// UPDATE, which fires on ANY unique-index collision (including
+					// active_gateway_key) and reports no error. RowsAffected is 1 only
+					// for a true insert (2 for a conflict update), so gate the created
+					// flag on it: a conflict that updated an existing row must not fire
+					// a spurious "new subscription" event.
+					createdNewSubscription = createResult.RowsAffected == 1
 					return createResult
 				}
 

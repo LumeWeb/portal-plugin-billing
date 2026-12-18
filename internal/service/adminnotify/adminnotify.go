@@ -34,6 +34,11 @@ const (
 	TemplateSubscriptionCancelled = "billing_subscription_cancelled"
 )
 
+// maxConcurrentNotifications bounds concurrent notification deliveries so a
+// webhook burst or a slow SMTP server cannot pile up unbounded goroutines, each
+// briefly holding a pooled DB connection for the recipient lookup.
+const maxConcurrentNotifications = 8
+
 var _ core.Service = (*AdminNotifyService)(nil)
 
 // AdminNotifyService listens to billing events and emails administrators.
@@ -42,12 +47,13 @@ type AdminNotifyService struct {
 	mailer     core.MailerService
 	userSvc    core.UserService
 	pricingSvc pluginCore.PricingService
+	sendSem    chan struct{}
 }
 
 // NewAdminNotifyService creates the service and registers billing event
 // listeners once boot startup functions have completed.
 func NewAdminNotifyService() (core.Service, []core.ContextBuilderOption, error) {
-	service := &AdminNotifyService{}
+	service := &AdminNotifyService{sendSem: make(chan struct{}, maxConcurrentNotifications)}
 	return service, core.ContextOptions(
 		core.ContextWithStartupFunc(func(ctx core.Context) error {
 			event.OnBootStartupFuncsCompleted(ctx, func(c core.Context, ctx context.Context) error {
@@ -168,9 +174,12 @@ func (s *AdminNotifyService) adminEmails(ctx context.Context) ([]string, error) 
 }
 
 // dispatch sends the notification in a detached goroutine so the billing
-// event path is never blocked by SMTP latency. Send failures are logged.
+// event path is never blocked by SMTP latency. A bounded semaphore caps
+// concurrent deliveries; send failures are logged.
 func (s *AdminNotifyService) dispatch(ctx context.Context, template string, subjectVars, bodyVars core.MailerTemplateData) {
 	go func() {
+		s.sendSem <- struct{}{}
+		defer func() { <-s.sendSem }()
 		detached := context.WithoutCancel(ctx)
 		if err := s.send(detached, template, subjectVars, bodyVars); err != nil {
 			s.Logger().Error("failed to send billing admin notification",
