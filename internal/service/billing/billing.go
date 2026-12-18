@@ -303,7 +303,13 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 	// Apply subscriber options
 	subOptions := pluginCore.ApplySubscriberOptions(opts...)
 
-	return core.MetricTrack(
+	// Tracks whether this call inserted a brand-new subscriber row (insert path
+	// only) and the plan ID behind the validated period, so the created event
+	// can be fired after the transaction commits.
+	var createdNewSubscription bool
+	var planID uint
+
+	err := core.MetricTrack(
 		nil,
 		SubscriberCreated.WithLabelValues(gatewayType, LabelStatusError),
 		func() error {
@@ -316,6 +322,7 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 				if period == nil {
 					return fmt.Errorf("pricing plan period with ID %d not found", *pricingPlanPeriodID)
 				}
+				planID = period.PricingPlanID
 			}
 
 			// Activation is monotonic: a pending-create (isActive=false) from
@@ -450,7 +457,7 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 					} else if subOptions.ClearWillCancelAt {
 						assignments["will_cancel_at"] = nil
 					}
-					return tx.Clauses(clause.OnConflict{
+					createResult := tx.Clauses(clause.OnConflict{
 						Columns: []clause.Column{
 							{Name: "user_id"},
 							{Name: "gateway_type"},
@@ -458,6 +465,11 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 						},
 						DoUpdates: clause.Assignments(assignments),
 					}).Create(&sub)
+					if createResult.Error != nil {
+						return createResult
+					}
+					createdNewSubscription = true
+					return createResult
 				}
 
 				// Empty subscription id (ATLOS plan change before a subscription
@@ -488,6 +500,29 @@ func (s *BillingServiceDefault) CreateOrUpdateSubscriber(ctx context.Context, us
 			})
 		},
 	)
+	if err != nil {
+		return err
+	}
+
+	// Fire the created event only for a brand-new subscription row (insert path).
+	// Update/adopt paths deliberately do not fire, so listeners see one event per
+	// real subscription. A concurrent duplicate webhook for the same subscription
+	// may rarely reach the insert branch twice and fire twice; that is acceptable
+	// for notifications and keeps this path free of extra queries.
+	if createdNewSubscription && subscriptionID != "" && s.coreCtx != nil {
+		periodID := uint(0)
+		if pricingPlanPeriodID != nil {
+			periodID = *pricingPlanPeriodID
+		}
+		evt := billingEvent.NewSubscriptionCreatedEvent(ctx, userID, subscriptionID, gatewayType, planID, periodID)
+		if fireErr := core.Fire(s.coreCtx, billingEvent.EVENT_SUBSCRIPTION_CREATED, evt); fireErr != nil {
+			s.Logger().Error("failed to fire subscription created event",
+				zap.Uint("user_id", userID),
+				zap.String("subscription_id", subscriptionID),
+				zap.Error(fireErr))
+		}
+	}
+	return nil
 }
 
 // DeactivateSubscriber deactivates a subscriber. Quota reset failures are

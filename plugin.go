@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"embed"
 	"fmt"
 
 	"go.lumeweb.com/portal-plugin-billing/build"
@@ -10,25 +11,37 @@ import (
 	"go.lumeweb.com/portal-plugin-billing/internal/config"
 	"go.lumeweb.com/portal-plugin-billing/internal/db/migrations"
 	"go.lumeweb.com/portal-plugin-billing/internal/db/models"
+	adminnotify "go.lumeweb.com/portal-plugin-billing/internal/service/adminnotify"
 	billing "go.lumeweb.com/portal-plugin-billing/internal/service/billing"
 	"go.lumeweb.com/portal-plugin-billing/internal/service/credit"
 	"go.lumeweb.com/portal-plugin-billing/internal/service/pricing"
 	"go.lumeweb.com/portal/core"
+	"go.lumeweb.com/portal/service"
 	portal_plugin_billing "go.lumeweb.com/web/go/portal-plugin-billing"
 )
+
+//go:embed templates/*
+var mailerTemplates embed.FS
 
 const PRICING_SERVICE = "billing.pricing"
 
 func GetPluginInfo() core.PluginInfo {
+	templates, err := service.MailerTemplatesFromEmbed(&mailerTemplates, "")
+	if err != nil {
+		panic(err)
+	}
+
 	return core.PluginInfo{
-		ID:      internal.PLUGIN_NAME,
-		Version: build.GetInfo(),
-		Depends: []string{"dashboard", "quota"},
+		ID:              internal.PLUGIN_NAME,
+		Version:         build.GetInfo(),
+		Depends:         []string{"dashboard", "quota"},
+		MailerTemplates: templates,
 		Services: func() ([]core.ServiceInfo, error) {
 			return []core.ServiceInfo{
 				{ID: internal.PLUGIN_NAME, Factory: billing.NewBillingService, Depends: []string{PRICING_SERVICE, pluginCore.CREDIT_SERVICE}},
 				{ID: PRICING_SERVICE, Factory: pricing.NewPricingService},
 				{ID: pluginCore.CREDIT_SERVICE, Factory: credit.NewCreditService},
+				{ID: adminnotify.ServiceID, Factory: adminnotify.NewAdminNotifyService},
 			}, nil
 		},
 		APIExtensions: func(ctx core.Context) ([]core.APIExtensionFactory, error) {

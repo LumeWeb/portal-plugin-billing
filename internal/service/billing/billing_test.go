@@ -15,6 +15,7 @@ import (
 	"go.lumeweb.com/portal-plugin-billing/internal/config"
 	"go.lumeweb.com/portal-plugin-billing/internal/db/migrations"
 	"go.lumeweb.com/portal-plugin-billing/internal/db/models"
+	billingEvent "go.lumeweb.com/portal-plugin-billing/internal/event"
 	"go.lumeweb.com/portal-plugin-billing/internal/gateway"
 	quotaCore "go.lumeweb.com/portal-plugin-quota/core"
 	"go.lumeweb.com/portal/core"
@@ -690,6 +691,46 @@ func TestBillingService_CreateOrUpdateSubscriber_UpdateExisting(t *testing.T) {
 		isActive, err := service.IsUserActiveSubscriber(context.Background(), 1)
 		assert.NoError(t, err)
 		assert.False(t, isActive)
+	},
+		getBillingTestOptions())
+}
+
+// A brand-new subscription must emit billing.subscription.created exactly once,
+// and later updates to the same subscription must not re-emit it. Admin email
+// notifications rely on this event to report "new subscription".
+func TestBillingService_CreateOrUpdateSubscriber_FiresSubscriptionCreatedOncePerNewSubscription(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		var mu sync.Mutex
+		var fired []billingEvent.SubscriptionCreatedEvent
+		core.Listen[billingEvent.SubscriptionCreatedEvent](ctx, billingEvent.EVENT_SUBSCRIPTION_CREATED,
+			func(e *core.CoreEvent[billingEvent.SubscriptionCreatedEvent]) error {
+				mu.Lock()
+				defer mu.Unlock()
+				fired = append(fired, e.Data)
+				return nil
+			})
+
+		service := core.GetService[pluginCore.BillingService](ctx, pluginCore.BILLING_SERVICE)
+		require.NotNil(tb, service)
+
+		// Act - create a brand-new subscription.
+		require.NoError(tb, service.CreateOrUpdateSubscriber(
+			context.Background(), 100, "stripe", "cus_100", "sub_100", true, nil))
+
+		mu.Lock()
+		require.Len(tb, fired, 1, "new subscription must fire exactly one created event")
+		assert.Equal(tb, uint(100), fired[0].UserID)
+		assert.Equal(tb, "sub_100", fired[0].SubscriptionID)
+		assert.Equal(tb, "stripe", fired[0].Gateway)
+		mu.Unlock()
+
+		// Act - update the same subscription (same subscription id).
+		require.NoError(tb, service.CreateOrUpdateSubscriber(
+			context.Background(), 100, "stripe", "cus_100", "sub_100", true, nil))
+
+		mu.Lock()
+		assert.Len(tb, fired, 1, "updating an existing subscription must not re-fire created")
+		mu.Unlock()
 	},
 		getBillingTestOptions())
 }
