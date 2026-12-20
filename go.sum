@@ -507,6 +507,8 @@ go.lumeweb.com/portal-plugin-quota v0.1.0 h1:q1G7wpC8XRILc+mEpkVMEJEOkgEMXWX1If0
 go.lumeweb.com/portal-plugin-quota v0.1.0/go.mod h1:DFdg/dVyfJEWlHdWvVUSAuAYCC/acQhG7YDOVhD9JQ8=
 go.lumeweb.com/portal-router v0.7.6 h1:9q4i4SqhaE39ecJSlLfBIDF6vZ5Jd2S+tYSOZb11cfk=
 go.lumeweb.com/portal-router v0.7.6/go.mod h1:hl51sHDKcgw8yxJ6RraYBOI1Vnufq33FhKwfKiqCkVg=
+go.lumeweb.com/portal-router v0.7.7 h1:6mUGkG2BtHDygIPqRZs1sRkPLkz9l2wTXMUhZmdp24E=
+go.lumeweb.com/portal-router v0.7.7/go.mod h1:hl51sHDKcgw8yxJ6RraYBOI1Vnufq33FhKwfKiqCkVg=
 go.lumeweb.com/queryutil v0.3.27 h1:f7LaOd0kIWcuxU7Hrtg1+h4A4iLnfLzkDGYrxNi8EOM=
 go.lumeweb.com/queryutil v0.3.27/go.mod h1:fKl9Ux+N1BnmptLrEYFuUeBu3McINgYB1XpDlqG/FFs=
 go.lumeweb.com/web/go/portal-plugin-billing v0.0.0-20261211040053-734851e09488 h1:Q4Ohxi0ZKZ0+W0x+U4gW8OVNs3LxCIEuLwWb0esqbvQ=
